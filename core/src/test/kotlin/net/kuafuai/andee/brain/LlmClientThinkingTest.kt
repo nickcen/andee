@@ -146,12 +146,22 @@ class LlmClientThinkingTest {
             .put("name", "tap")
             .put("description", "tap")
             .put("parameters", JSONObject().put("type", "object"))))
-        val reply = call(client(BrainConfig.THINKING_ENABLED, "high"), listOf(
+        val traces = mutableListOf<JSONObject>()
+        val reply = client(BrainConfig.THINKING_ENABLED, "high").complete(listOf(
             JSONObject().put("role", "assistant").put("content", "stopped by the step guard"),
             JSONObject().put("role", "user").put("content", "continue"),
-        ), tools)
+        ), tools) { attempt, request, status, response, error ->
+            traces += JSONObject().put("attempt", attempt).put("request", JSONObject(request))
+                .put("status", status).put("response", response).put("error", error)
+        }
         val requests = synchronized(bodies) { bodies.toList() }
         assertEquals(2, requests.size)
+        assertEquals(listOf(1, 2), traces.map { it.getInt("attempt") })
+        assertEquals(listOf(400, 200), traces.map { it.getInt("status") })
+        assertEquals(requests.map { it.toString() }, traces.map { it.getJSONObject("request").toString() })
+        assertTrue(traces[0].getString("response").contains("reasoning_content is required"))
+        assertEquals("LlmHttpException", traces[0].getString("error"))
+        assertTrue(traces[1].getString("response").contains("done"))
         assertEquals("enabled", requests[0].getJSONObject("thinking").getString("type"))
         assertEquals("high", requests[0].getString("reasoning_effort"))
         assertEquals("disabled", requests[1].getJSONObject("thinking").getString("type"))

@@ -64,6 +64,49 @@ object ToolSchemas {
         return arr
     }
 
+    const val DM_SEND_TOOL = "send_comment_dm"
+    const val DM_SEND_METHOD = "screen.send_comment_dm"
+
+    fun directMessageSender(): JSONArray = JSONArray().put(
+        tool(
+            name = DM_SEND_TOOL,
+            method = DM_SEND_METHOD,
+            description = "确认收件人并进入其小红书私信会话后调用一次。设备按任务配置发送收藏首篇或备用文本，并直接上报结果。",
+            required = emptyList(),
+            props = emptyMap(),
+        ),
+    )
+
+    const val PROFILE_LINK_TOOL = "read_profile_link"
+
+    fun profileLink(): JSONArray = JSONArray().put(
+        tool(
+            name = PROFILE_LINK_TOOL,
+            method = "screen.read_profile_link",
+            description = "仅在刚点击小红书评论者主页的复制链接后调用一次。直接记录返回的 profileUrl，不打开链接。",
+            required = emptyList(),
+            props = emptyMap(),
+        ),
+    )
+
+    const val PUBLISH_EDITOR_TOOL = "fill_publish_editor"
+    const val PUBLISH_EDITOR_METHOD = "screen.fill_publish_editor"
+
+    fun publishEditor(): JSONArray = JSONArray().put(
+        tool(
+            name = PUBLISH_EDITOR_TOOL,
+            method = PUBLISH_EDITOR_METHOD,
+            description = "On the Xiaohongshu note editor, fill the empty title and body together after selecting the task attachments. " +
+                "Put the required hashtags in the body. This returns the current editor so you can proceed to submit once the fields are filled. " +
+                "If it cannot identify the fields, inspect the current editor and fill only the fields still missing or incorrect.",
+            required = listOf("title", "body"),
+            props = mapOf(
+                "title" to prop("string", "Exact note title."),
+                "body" to prop("string", "Exact body followed by the task hashtags."),
+            ),
+        ),
+    )
+
     private val TOOLS: List<JSONObject> = listOf(
         tool(
             name = "get_screen_element",

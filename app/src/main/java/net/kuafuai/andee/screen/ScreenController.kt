@@ -1073,6 +1073,16 @@ class ScreenController(
             .put("eid", eid)
     }
 
+    internal class LiveElementChanged : IllegalStateException()
+
+    internal fun tapLiveByEid(eid: String): JSONObject {
+        val entry = lookupEid(eid)
+        check(entry.pkg == "com.xingin.xhs")
+        val bounds = findLiveNode(entry, exact = true) ?: throw LiveElementChanged()
+        if (bounds.joinToString(",") != entry.bounds) throw LiveElementChanged()
+        return tap((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2)
+    }
+
     fun longPressByEid(eid: String, durationMs: Long): JSONObject {
         val entry = lookupEid(eid)
         return tapEntry(entry, hold = true, durationMs = durationMs, logLabel = eid)
@@ -1193,7 +1203,7 @@ class ScreenController(
      * ms on this hardware; correctness of "did I tap what I meant" is
      * worth far more.
      */
-    private fun findLiveNode(entry: EidEntry): IntArray? {
+    private fun findLiveNode(entry: EidEntry, exact: Boolean = false): IntArray? {
         val root = runCatching { activeRoot() }.getOrNull() ?: return null
         try {
             if (root.packageName?.toString() != entry.pkg) return null
@@ -1223,30 +1233,33 @@ class ScreenController(
                             }
                         }
                     }
-                    return bestArr
+                    if (!exact || bestArr?.joinToString(",") == entry.bounds) return bestArr
                 } finally {
                     matches.forEach { it.recycle() }
                 }
             }
             // Weak path: walk for a node with the exact same bounds. Budgeted:
             // a miss falls back to the remembered centre, which is fine.
-            return findNodeByBounds(root, entry.bounds, WalkBudget(SEARCH_BUDGET_MS))
+            // A resource-ID query can miss nodes that are visible in the tree walk.
+            return findNodeByBounds(root, entry.bounds, WalkBudget(SEARCH_BUDGET_MS),
+                if (exact) entry.viewId else null)
         } finally {
             root.recycle()
         }
     }
 
-    private fun findNodeByBounds(node: AccessibilityNodeInfo, bounds: String, budget: WalkBudget): IntArray? {
+    private fun findNodeByBounds(node: AccessibilityNodeInfo, bounds: String, budget: WalkBudget, viewId: String?): IntArray? {
         val r = Rect()
         runCatching { node.getBoundsInScreen(r) }
-        if (r.width() > 0 && r.height() > 0 && "${r.left},${r.top},${r.right},${r.bottom}" == bounds) {
+        if (r.width() > 0 && r.height() > 0 && "${r.left},${r.top},${r.right},${r.bottom}" == bounds &&
+            (viewId == null || node.viewIdResourceName == viewId)) {
             return intArrayOf(r.left, r.top, r.right, r.bottom)
         }
         for (i in 0 until node.childCount) {
             if (budget.spent()) return null
             val child = runCatching { childOf(node, i) }.getOrNull() ?: continue
             try {
-                val hit = findNodeByBounds(child, bounds, budget)
+                val hit = findNodeByBounds(child, bounds, budget, viewId)
                 if (hit != null) return hit
             } finally {
                 child.recycle()
@@ -1268,13 +1281,19 @@ class ScreenController(
         val stroke = GestureDescription.StrokeDescription(path, 0L, 150L)
         val before = screenFingerprint()
         val beforePx = if (before.optBoolean("blind")) snapFrame ?: pixelSignature() else null
+        val gestureAt = android.os.SystemClock.elapsedRealtime()
         val result = guardedGesture(android.graphics.Rect(x - 4, y - 4, x + 4, y + 4)) {
             runGesture(GestureDescription.Builder().addStroke(stroke).build(), 2000L)
         }
         marker?.mark(x, y, net.kuafuai.andee.ui.TapMarkerUi.Kind.TAP)
         result.put("x", x).put("y", y)
+        val observationAt = android.os.SystemClock.elapsedRealtime()
         attachEffectSnapshot(result, before, beforePx)
+        val popupScanAt = android.os.SystemClock.elapsedRealtime()
         putPopups(result)
+        android.util.Log.d("AndeeScreenTap", "gestureMs=${observationAt - gestureAt} " +
+            "observationMs=${popupScanAt - observationAt} " +
+            "popupScanMs=${android.os.SystemClock.elapsedRealtime() - popupScanAt}")
         return result
     }
 
@@ -1794,6 +1813,55 @@ class ScreenController(
                     "nothing. If you are hunting one particular old item, stop scrolling " +
                     "and use the app's search instead.",
             )
+        }
+    }
+
+    /** Fill the two empty fields on the known Xiaohongshu editor. The caller reviews and submits separately. */
+    fun fillPublishEditor(title: String, body: String): JSONObject {
+        val titleWritten = writeEmptyPublishField("添加标题", title)
+        val bodyWritten = titleWritten && writeEmptyPublishField("添加正文", body)
+        return dumpUiTree()
+            .put("title_written", titleWritten)
+            .put("body_written", bodyWritten)
+    }
+
+    private fun writeEmptyPublishField(hint: String, text: String): Boolean {
+        val root = service.rootInActiveWindow ?: return false
+        val target = try {
+            if (root.packageName?.toString() != "com.xingin.xhs") return false
+            val candidates = root.findAccessibilityNodeInfosByText(hint).orEmpty()
+            try {
+                val field = candidates.singleOrNull {
+                    it.isVisibleToUser && it.isEditable &&
+                        it.text?.toString().orEmpty() in setOf("", hint) &&
+                        (it.hintText?.toString() == hint || it.text?.toString() == hint)
+                } ?: return false
+                if (!field.isFocused && !field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) return false
+                AccessibilityNodeInfo.obtain(field)
+            } finally {
+                candidates.forEach { it.recycle() }
+            }
+        } finally {
+            root.recycle()
+        }
+        try {
+            val active = service.rootInActiveWindow ?: return false
+            val focused = try {
+                active.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            } finally {
+                active.recycle()
+            } ?: return false
+            try {
+                if (focused != target || !focused.isEditable || focused.packageName?.toString() != "com.xingin.xhs") {
+                    return false
+                }
+                if (focused.text?.toString().orEmpty() !in setOf("", hint)) return false
+            } finally {
+                focused.recycle()
+            }
+            return typeText(text, null).optBoolean("performed")
+        } finally {
+            target.recycle()
         }
     }
 

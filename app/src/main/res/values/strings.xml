@@ -365,7 +365,7 @@
     <!-- The pinned gesture tips at the bottom of the full card. The swipe hint
          is last because it is the one gesture that only exists unfolded — the
          folded ball reads a horizontal flick as a move instead. -->
-    <string name="window_tips">点小球说话 · 双击打字 · 滑动切换性格</string>
+    <string name="window_tips">点小球打字 · 长按展开 · 滑动切换性格</string>
 
     <!-- 产物: the pages the assistant has made. See ui/ArtifactsUi.kt. -->
     <string name="artifacts_title">产物</string>
@@ -588,7 +588,7 @@
     <string name="tracepage_gone">这一轮的日志已经不在了</string>
     <string name="tracepage_gone_hint">它可能已经被更新的日志挤掉了，或者这一轮不是本地大脑跑的 —— 只有本地大脑跑过的轮次才留日志。</string>
     <string name="card_ack">知道了</string>
-    <string name="bubble_tap_to_talk">点击说话</string>
+    <string name="bubble_tap_to_talk">点击打字</string>
     <string name="input_hint">打字跟它说…</string>
     <string name="input_send">发送</string>
     <string name="input_hold_to_talk">按住说话</string>
@@ -1120,4 +1120,18 @@
     <string name="window_wake_off">唤醒监听已关（不占话筒）</string>
     <string name="check_title_platform">系统版本偏低</string>
     <string name="check_detail_platform_old">当前是 Android %1$s（API %2$d），低于 Android 11。屏幕截图、看图点击、窗口毛玻璃等依赖新系统接口的功能不可用；聊天、语音、笔记和设置仍可正常使用。升级到 Android 11 及以上即可恢复。</string>
+    <string name="redbook_settings">Redbook 任务</string>
+    <string name="redbook_key">6 位配对码或账号 Key</string>
+    <string name="redbook_invalid_connection">请检查所选 Redbook 服务器和账号 Key。</string>
+    <string name="redbook_setup_body">选择 Redbook 服务器，输入 6 位一次性配对码或已有账号 Key，加载设备端使用的模型配置。</string>
+    <string name="redbook_load_config">加载配置</string>
+    <string name="check_detail_brain_redbook_on">已加载 Redbook 服务器的模型配置。</string>
+    <string name="check_detail_brain_redbook_pending">尚未收到 Redbook 模型配置，请确认 Andee 已连接到 Redbook 服务器。</string>
+    <string name="redbook_loading_config">正在加载配置…</string>
+    <string name="redbook_load_failed">加载失败。请检查所选服务器、配对码或账号 Key，以及服务端的模型配置。</string>
+    <string name="redbook_load_required">请先加载当前账号的模型配置。</string>
+    <string name="redbook_server_address">Redbook 服务器</string>
+    <string name="redbook_invalid_setup_address">请输入有效的 6 位配对码或账号 Key。</string>
+    <string name="redbook_production_server">生产服务器</string>
+    <string name="redbook_development_server">开发服务器（192.168.31.90）</string>
 </resources>

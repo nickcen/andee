@@ -28,6 +28,10 @@ object BrainTrace {
 
     private const val TAG = "Body"
     private const val FILE = "brain_trace.jsonl"
+    private const val MODEL_FILE = "model_http_trace.jsonl"
+    private const val MODEL_MAX_BYTES = 16_000_000L
+    private const val MODEL_MAX_BODY = 1_000_000
+    private val inlineImage = Regex("""data:image/[^",\s]+;base64,[A-Za-z0-9+/=]+""")
     private const val MAX_BYTES = 1_000_000L
     private const val MAX_FIELD = 4_000
 
@@ -112,11 +116,11 @@ object BrainTrace {
      * the file, and records written before `turn` existed still have it. It is
      * **not** what a reader should match on — see [idOf].
      */
-    fun turn(gen: Int, kind: String, text: String) {
+    fun turn(gen: Int, kind: String, text: String, taskId: Long? = null) {
         current = idOf(gen)
         append(
             JSONObject().put("ev", "turn").put("turn", idOf(gen)).put("gen", gen)
-                .put("kind", kind).put("text", clip(text)),
+                .put("kind", kind).put("text", clip(text)).put("task_id", taskId),
         )
     }
 
@@ -139,21 +143,39 @@ object BrainTrace {
     fun end(gen: Int, why: String) =
         append(JSONObject().put("ev", "end").put("turn", idOf(gen)).put("gen", gen).put("why", why))
 
+    fun modelHttp(gen: Int, taskId: Long, step: Int, attempt: Int, request: String, status: Int?, response: String?, error: String?) {
+        append(
+            JSONObject().put("turn", idOf(gen)).put("task_id", taskId).put("step", step).put("attempt", attempt)
+                .put("request", modelBody(request)).put("http_status", status ?: JSONObject.NULL)
+                .put("response", response?.let(::modelBody) ?: JSONObject.NULL).put("error", error ?: JSONObject.NULL),
+            MODEL_FILE,
+            MODEL_MAX_BYTES,
+        )
+    }
+
+    private fun modelBody(body: String): String {
+        val withoutImages = inlineImage.replace(body, "[inline image omitted]")
+        return if (withoutImages.length <= MODEL_MAX_BODY) withoutImages
+        else withoutImages.take(MODEL_MAX_BODY) + "…(${withoutImages.length})"
+    }
+
     /** [d] is the same directory [BrainHost.traceDir] names. */
     fun wipe(d: File) {
         File(d, FILE).delete()
         File(d, "$FILE.1").delete()
+        File(d, MODEL_FILE).delete()
+        File(d, "$MODEL_FILE.1").delete()
     }
 
     private fun clip(s: String) = if (s.length <= MAX_FIELD) s else s.take(MAX_FIELD) + "…(${s.length})"
 
-    private fun append(o: JSONObject) {
+    private fun append(o: JSONObject, fileName: String = FILE, maxBytes: Long = MAX_BYTES) {
         val d = dir ?: return
         o.put("ts", System.currentTimeMillis())
         exec.execute {
             runCatching {
-                val f = File(d, FILE)
-                if (f.length() > MAX_BYTES) f.renameTo(File(d, "$FILE.1"))
+                val f = File(d, fileName)
+                if (f.length() > maxBytes) f.renameTo(File(d, "$fileName.1"))
                 f.appendText(o.toString() + "\n")
             }.onFailure { host?.logWarn(TAG, "brain trace: ${it.message}") }
         }

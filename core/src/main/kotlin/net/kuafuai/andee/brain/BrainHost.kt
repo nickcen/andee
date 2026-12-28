@@ -19,6 +19,8 @@ import java.util.Locale
  * preference) but must not wait on the UI.
  */
 interface BrainHost {
+    fun copiedProfileLink(since: Long): String? = null
+
 
     // ---- words the user reads or hears ----
 

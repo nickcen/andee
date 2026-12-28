@@ -15,8 +15,10 @@ import android.os.PowerManager
 import android.os.StatFs
 import android.provider.Settings
 import androidx.annotation.StringRes
+import net.kuafuai.andee.BodyCoreService
 import net.kuafuai.andee.R
 import net.kuafuai.andee.config.VoiceConfig
+import net.kuafuai.andee.net.RedbookTaskClient
 import net.kuafuai.andee.BuildConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -251,7 +253,6 @@ object SelfCheck {
             brain(context),
             backend(context, probe, online),
             version(context, probe, online),
-            microphone(context),
             // The ball being heard, right above the ball hearing: the two are easy to
             // confuse and only one of them was ever checked. See [postNotifications].
             postNotifications(context),
@@ -259,8 +260,6 @@ object SelfCheck {
             typingChannel(context),
             adbKeyboard(context, a11yIme),
             secureSettings(context, a11yIme),
-            voiceKey(context),
-            voiceReach(context, probe, online),
             wakePhrase(context),
             background(context),
             autoStart(context),
@@ -280,7 +279,7 @@ object SelfCheck {
      * the raw facts calls [run]. Nothing outside should be matching on these
      * ids by hand.
      */
-    private val PROBED_IDS = setOf("backend", "version", "voice_host")
+    private val PROBED_IDS = setOf("backend", "version")
 
     /**
      * Splice a fresh no-probe pass over the last full one.
@@ -396,7 +395,30 @@ object SelfCheck {
      * `announce = false` and this row is what the user sees instead — one card
      * per start, listing everything, rather than two cards arguing.
      */
+    private fun redbookModel(context: Context): net.kuafuai.andee.config.BrainConfig? {
+        val settings = VoiceConfig.current(context)
+        return BodyCoreService.get()?.loadedRedbookModel() ?: RedbookTaskClient.cachedModel(
+            context, settings["redbook_endpoint"].orEmpty(), settings["redbook_key"].orEmpty(),
+        )
+    }
+
+    private fun usesRedbookModel(context: Context): Boolean {
+        val settings = VoiceConfig.current(context)
+        return RedbookTaskClient.validCredentials(
+            settings["redbook_endpoint"].orEmpty(), settings["redbook_key"].orEmpty(),
+        )
+    }
+
     private fun brain(context: Context): Finding {
+        if (usesRedbookModel(context)) {
+            val loaded = redbookModel(context) != null
+            return Finding(
+                id = "brain",
+                title = R.string.check_title_brain,
+                level = if (loaded) Level.OK else Level.NOTE,
+                detail = if (loaded) R.string.check_detail_brain_redbook_on else R.string.check_detail_brain_redbook_pending,
+            )
+        }
         val bc = VoiceConfig.brainConfig(context)
         val hubUrl = VoiceConfig.hubConfig(context).url
         val missing = if (bc.isLocal) bc.apiKey.isEmpty() else hubUrl.isEmpty()
@@ -430,7 +452,16 @@ object SelfCheck {
      * allows it.
      */
     private fun backend(context: Context, probe: Boolean, online: Boolean): Finding {
-        val bc = VoiceConfig.brainConfig(context)
+        val bc = if (usesRedbookModel(context)) {
+            redbookModel(context) ?: return Finding(
+                id = "backend",
+                title = R.string.check_title_model,
+                level = Level.NOTE,
+                detail = R.string.check_detail_brain_redbook_pending,
+            )
+        } else {
+            VoiceConfig.brainConfig(context)
+        }
         // Cloud mode has no model on this device to test: the hub owns the
         // backend, and whether the hub is reachable is the socket's business,
         // which `startHubClient` already logs.

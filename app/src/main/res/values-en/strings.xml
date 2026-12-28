@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Andee</string>
     <string name="notification_relay_label">Andee notification access</string>
-    <string name="accessibility_service_description">Andee needs this to see what is on screen and to tap, swipe and type for you. A floating ball appears on the home screen: tap it to talk, long-press to open the conversation.</string>
+    <string name="accessibility_service_description">Andee needs this to see what is on screen and to tap, swipe and type for you. A floating ball appears on the home screen: tap it to type, long-press to open the conversation.</string>
 
     <!-- First run: three concrete stories, only the missing setup, then names. -->
     <string name="onboarding_prelude_badge">Before we start</string>
@@ -391,7 +391,7 @@
          style ("1tap: talk") is deliberate: the long-form sentence wrapped to
          two lines on the card, and a hint the user has to scroll past is
          longer than one they can read at a glance. -->
-    <string name="window_tips">1tap: talk · 2tap: type · swipe: character</string>
+    <string name="window_tips">Tap to type · hold to expand · swipe for character</string>
 
     <string name="artifacts_title">Made for you</string>
     <string name="artifacts_subtitle">Pages it has built for you</string>
@@ -606,7 +606,7 @@
     <string name="tracepage_gone">The log for this turn is gone</string>
     <string name="tracepage_gone_hint">It may have been rotated out by newer entries, or this turn was not run by the local brain — only turns the local brain ran leave a log.</string>
     <string name="card_ack">Got it</string>
-    <string name="bubble_tap_to_talk">Tap to talk</string>
+    <string name="bubble_tap_to_talk">Tap to type</string>
     <string name="input_hint">Type to talk to it…</string>
     <string name="input_send">Send</string>
     <string name="input_hold_to_talk">Hold to talk</string>
@@ -1039,4 +1039,18 @@
     <string name="window_wake_off">Wake listening off (mic free)</string>
     <string name="check_title_platform">Android version too old</string>
     <string name="check_detail_platform_old">This device runs Android %1$s (API %2$d), below Android 11. Screen capture, visual tap targeting and window blur need newer system APIs and are unavailable. Chat, voice, notebook and settings still work. Upgrade to Android 11 or later to restore them.</string>
+    <string name="redbook_settings">Redbook tasks</string>
+    <string name="redbook_key">6-digit pairing code or account key</string>
+    <string name="redbook_invalid_connection">Check the selected Redbook server and account key.</string>
+    <string name="redbook_setup_body">Select a Redbook server and enter a one-time 6-digit pairing code or an existing account key to load this device’s model settings.</string>
+    <string name="redbook_load_config">Load configuration</string>
+    <string name="check_detail_brain_redbook_on">Model configuration loaded from Redbook.</string>
+    <string name="check_detail_brain_redbook_pending">Waiting for model configuration. Check that Andee is connected to the Redbook server.</string>
+    <string name="redbook_loading_config">Loading configuration…</string>
+    <string name="redbook_load_failed">Loading failed. Check the selected server, pairing code or account key, and server model settings.</string>
+    <string name="redbook_load_required">Load the model configuration for this account first.</string>
+    <string name="redbook_server_address">Redbook server</string>
+    <string name="redbook_invalid_setup_address">Enter a valid 6-digit pairing code or account key.</string>
+    <string name="redbook_production_server">Production server</string>
+    <string name="redbook_development_server">Development server (192.168.31.90)</string>
 </resources>

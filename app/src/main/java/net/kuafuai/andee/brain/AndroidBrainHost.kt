@@ -33,6 +33,7 @@ class AndroidBrainHost(
 ) : BrainHost {
 
     private val ctx = context.applicationContext
+    override fun copiedProfileLink(since: Long): String? = ProfileClipboard.read(ctx, since)
 
     override fun text(key: BrainText, vararg args: Any): String = AppLocale.str(ctx, res(key), *args)
 

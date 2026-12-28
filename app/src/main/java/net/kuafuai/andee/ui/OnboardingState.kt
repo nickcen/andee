@@ -4,13 +4,13 @@ import android.content.Context
 import net.kuafuai.andee.config.Notebook
 
 /**
- * The small amount of state the first-run story has to survive outside trips.
+ * The small amount of state the first-run setup has to survive outside trips.
  *
  * Permission steps leave this Activity for system Settings. Some ROMs destroy
  * our task while the user is there, so the current page cannot live only in a
  * View. The actual permission/configuration state is never copied here: it is
  * re-read from Android and [net.kuafuai.andee.config.VoiceConfig] every time.
- * This file only remembers which part of the story the user had reached.
+ * This file only remembers which setup step the user had reached.
  */
 object OnboardingState {
     private const val PREFS = "onboarding"
@@ -22,11 +22,6 @@ object OnboardingState {
     private const val KEY_SKIPPED = "skipped"
 
     enum class Page {
-        PRELUDE,
-        INTRO,
-        SHOPPING,
-        CUSTOMER,
-        SUBSCRIPTIONS,
         PERMISSIONS,
         MODEL,
         MEET,
@@ -38,7 +33,8 @@ object OnboardingState {
 
     fun page(context: Context): Page {
         val raw = prefs(context).getString(KEY_PAGE, null)
-        return runCatching { Page.valueOf(raw.orEmpty()) }.getOrDefault(Page.PRELUDE)
+        // Saved intro pages from older versions also fall back to permissions.
+        return Page.entries.firstOrNull { it.name == raw } ?: Page.PERMISSIONS
     }
 
     fun setPage(context: Context, page: Page) {

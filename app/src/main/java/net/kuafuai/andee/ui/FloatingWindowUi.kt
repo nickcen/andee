@@ -1346,7 +1346,7 @@ class FloatingWindowUi(
             tipsText?.text = AppLocale.str(context, R.string.window_tips)
             inputHint?.text = AppLocale.str(
                 context,
-                if (inputHint?.isActivated == true) R.string.input_release_to_send else R.string.input_hold_to_talk,
+                R.string.window_input_hint,
             )
             paintMute()
             paintViewKey()
@@ -3256,7 +3256,7 @@ class FloatingWindowUi(
             setPadding(dp(16), dp(4), dp(16), 0)
         }
         val hint = TextView(context).apply {
-            text = AppLocale.str(context, R.string.input_hold_to_talk)
+            text = AppLocale.str(context, R.string.window_input_hint)
             contentDescription = text
             textSize = Glass.Type.BODY
             // SECONDARY, not MUTED: the well is translucent over the photograph, and MUTED vanished into it.
@@ -3264,41 +3264,13 @@ class FloatingWindowUi(
             gravity = Gravity.CENTER
             minHeight = dp(40)
             isClickable = true
-            var holding = false
-            setOnTouchListener { v, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                        holding = listeners.onPushToTalkStart()
-                        isActivated = holding
-                        if (holding) {
-                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            text = AppLocale.str(context, R.string.input_release_to_send)
-                        }
-                    }
-                    MotionEvent.ACTION_UP -> if (holding) {
-                        holding = false
-                        isActivated = false
-                        listeners.onPushToTalkStop()
-                        text = AppLocale.str(context, R.string.input_hold_to_talk)
-                    }
-                    MotionEvent.ACTION_CANCEL -> if (holding) {
-                        holding = false
-                        isActivated = false
-                        listeners.onPushToTalkCancel()
-                        text = AppLocale.str(context, R.string.input_hold_to_talk)
-                    }
-                }
-                true
-            }
+            setOnClickListener { listeners.onTextInputToggle() }
         }
-        // Voice works directly on the overlay. Only the keyboard needs the Activity.
         val pill = InputPill.build(
-            context, hint, voiceMode = true,
+            context, hint,
             onCamera = { listeners.onTypeThen("camera") },
             onAlbum = { listeners.onTypeThen("album") },
-            onSend = {},
-            onToggleMode = { listeners.onTypeThen("keyboard") },
+            onSend = null,
         )
         inputHint = hint; inputPill = pill
         inputRow.addView(pill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -3317,44 +3289,6 @@ class FloatingWindowUi(
                 Gravity.BOTTOM,
             ),
         )
-
-        // ---- 朗读 / 静音, at the ball's lower right ----
-        // Beside the ball because it is about the ball's voice. Placed by [placeMuteKey], like the scene chip.
-        val mute = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            // No fill: a bare glyph beside the ball, like the ball's own horns — a pill read as a stray button.
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            isClickable = true
-            Glass.pressable(this)
-            setOnClickListener { listeners.onMuteToggle() }
-            visibility = View.GONE
-        }
-        val icon = ImageView(context)
-        mute.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
-        muteIcon = icon; muteKey = mute
-        mute.contentDescription = "朗读"
-        paintMute()
-        root.addView(mute, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
-
-        // ---- 话筒 (唤醒监听开关), just right of the speaker ----
-        // Master switch for wake-phrase listening (issue #45), here because the reporter noticed the microphone,
-        // not a settings row. Same bare-glyph style as the speaker; placed by [placeMuteKey] right beside it.
-        // Shown only when a phrase is enrolled (see [paintWake]) -- otherwise nothing holds the mic.
-        val wake = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            isClickable = true
-            Glass.pressable(this)
-            setOnClickListener { listeners.onWakeToggle() }
-            visibility = View.GONE
-        }
-        val micIcon = ImageView(context)
-        wake.addView(micIcon, LinearLayout.LayoutParams(dp(22), dp(22)))
-        wakeIcon = micIcon; wakeKey = wake
-        paintWake()
-        root.addView(wake, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
 
         // ---- 舞台 | 对话: a small segmented pill at the ball's lower left, both names always showing ----
         fun tab(toStage: Boolean) = TextView(context).apply {

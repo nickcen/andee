@@ -172,7 +172,11 @@ class LlmClient(
      * There is no portable `auto` wire value (DeepSeek accepts only enabled and
      * disabled), so inventing one would make the default fail on a stock backend.
      */
-    fun complete(messages: List<JSONObject>, tools: JSONArray): Reply {
+    fun complete(
+        messages: List<JSONObject>,
+        tools: JSONArray,
+        trace: ((attempt: Int, request: String, status: Int?, response: String?, error: String?) -> Unit)? = null,
+    ): Reply {
         val msgArr = JSONArray()
         for (m in messages) msgArr.put(m)
         val body = JSONObject()
@@ -195,7 +199,7 @@ class LlmClient(
         }
 
         var thinkingFallback = false
-        val fallback = runCatching { execute(body) }.recoverCatching { error ->
+        val fallback = runCatching { execute(body, 1, trace) }.recoverCatching { error ->
             // Restarts, harvests, trim/topic markers and guard endings all write
             // assistant messages for which no model reasoning exists. DeepSeek
             // rejects those histories in a tool-using thinking request. Do not
@@ -209,7 +213,7 @@ class LlmClient(
             body.put("thinking", JSONObject().put("type", "disabled"))
             body.remove("reasoning_effort")
             thinkingFallback = true
-            execute(body)
+            execute(body, 2, trace)
         }
         val text = fallback.getOrThrow()
 
@@ -264,22 +268,32 @@ class LlmClient(
         )
     }
 
-    private fun execute(body: JSONObject): String {
+    private fun execute(
+        body: JSONObject,
+        attempt: Int,
+        trace: ((Int, String, Int?, String?, String?) -> Unit)?,
+    ): String {
+        val requestBody = body.toString()
         val req = Request.Builder()
             .url("$baseUrl/chat/completions")
             .addHeader("Authorization", "Bearer $apiKey")
             .addHeader("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON))
+            .post(requestBody.toRequestBody(JSON))
             .build()
         val call = http.newCall(req)
         current = call
+        var status: Int? = null
+        var response: String? = null
+        var failure: String? = null
         return try {
             call.execute().use { resp ->
+                status = resp.code
                 // Read the body either way: DeepSeek puts the useful part of an
                 // error (bad key, unknown model, context overflow) in the body,
                 // and a bare "HTTP 400" sends whoever is debugging to the wrong
                 // place entirely.
                 val raw = resp.body?.string().orEmpty()
+                response = raw
                 if (resp.code in 300..399) {
                     throw LlmMovedException(resp.code, resp.header("Location").orEmpty())
                 }
@@ -288,10 +302,19 @@ class LlmClient(
                 }
                 raw
             }
+        } catch (error: Exception) {
+            failure = error.javaClass.simpleName
+            throw error
         } finally {
             current = null
+            if (trace != null) {
+                runCatching { trace(attempt, redactKey(requestBody), status, response?.let(::redactKey), failure) }
+            }
         }
     }
+
+    private fun redactKey(body: String): String =
+        if (apiKey.isEmpty()) body else body.replace(apiKey, "[redacted]")
 
     /**
      * Abort whatever is in flight. Called from the main thread when the user

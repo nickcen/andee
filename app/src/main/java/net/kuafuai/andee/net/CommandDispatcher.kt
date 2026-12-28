@@ -1397,6 +1397,21 @@ class CommandDispatcher(
                 }
             }
 
+            ToolSchemas.DM_SEND_METHOD -> {
+                check(isTaskActive() && !silent && !untrusted)
+                val data = requireNotNull(params)
+                passthroughForGesture {
+                    net.kuafuai.andee.screen.DirectMessageSender(requireScreen())
+                        .send(data.optString("nickname"), data.optString("text"))
+                }
+            }
+
+            ToolSchemas.PUBLISH_EDITOR_METHOD -> {
+                requireNotNull(params)
+                val scr = requireScreen()
+                scr.fillPublishEditor(params.getString("title"), params.getString("body"))
+            }
+
             "screen.type" -> {
                 val text = params?.optString("text").orEmpty()
                 val id = params?.optString("id")?.ifEmpty { null }

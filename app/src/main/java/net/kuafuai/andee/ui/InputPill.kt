@@ -24,11 +24,9 @@ object InputPill {
     fun build(
         context: Context,
         middle: View,
-        voiceMode: Boolean,
         onCamera: () -> Unit,
         onAlbum: () -> Unit,
-        onSend: () -> Unit,
-        onToggleMode: () -> Unit,
+        onSend: (() -> Unit)?,
     ): LinearLayout {
         fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
         val pill = LinearLayout(context).apply {
@@ -56,15 +54,7 @@ object InputPill {
             LinearLayout.LayoutParams(dp(36), dp(36)),
         )
         pill.addView(middle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-        pill.addView(
-            icon(
-                if (voiceMode) R.drawable.ic_keyboard else R.drawable.ic_mic,
-                AppLocale.str(context, if (voiceMode) R.string.input_switch_keyboard else R.string.input_switch_voice),
-                onToggleMode,
-            ),
-            LinearLayout.LayoutParams(dp(36), dp(36)),
-        )
-        if (!voiceMode) {
+        if (onSend != null) {
             val send = ImageView(context).apply {
                 setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_send)?.mutate())
                 setColorFilter(Color.WHITE)

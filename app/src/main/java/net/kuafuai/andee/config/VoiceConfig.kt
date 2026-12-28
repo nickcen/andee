@@ -626,6 +626,10 @@ object VoiceConfig {
         fun save(context: Context, updates: Map<String, String>) {
             val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             for ((k, v) in updates) {
+                if (k == "redbook_endpoint" || k == "redbook_key") {
+                    if (v.isBlank()) p.remove(k) else p.putString(k, v.trim())
+                    continue
+                }
                 if (k !in ALLOWED_KEYS) continue
                 // Blank normally means "the user left this row alone", and is
                 // dropped so it cannot wipe a saved value. The exception is the
@@ -659,6 +663,8 @@ object VoiceConfig {
             val hc = hubConfig(context)
             val bc = brainConfig(context)
             return mapOf(
+                "redbook_endpoint" to p.getString("redbook_endpoint", "").orEmpty(),
+                "redbook_key" to p.getString("redbook_key", "").orEmpty(),
                 // The overridable credential shows what is *saved*, not what is
                 // in effect: an empty box is how the screen says "the factory
                 // value is in use", and it is the state that [save] returns to.
@@ -770,26 +776,13 @@ object VoiceConfig {
         const val LANG_ZH = "zh"
         const val LANG_EN = "en"
 
-        /**
-         * Which language the user-facing UI speaks. [LANG_ZH] or [LANG_EN].
-         *
-         * Unset means *unset*, not Chinese: it falls through to the device's own
-         * locale, because a tablet set to English showing a Chinese settings
-         * card is the same bug as the reverse. Once the user picks one, the
-         * saved value wins over the locale forever — they have said what they
-         * want and a system language change should not overrule them.
-         *
-         * Not part of [current] merely for display: [net.kuafuai.andee.ui.SettingsUi]
-         * writes this one the moment it is tapped rather than on 保存, because
-         * the card redraws in the new language and that redraw *is* the
-         * confirmation. Nothing else on this device is written eagerly.
-         */
         /** The user turned reading answers aloud off (the card's speaker key). Off by default, as on the Mac. */
         fun muted(context: Context): Boolean =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("mute", "") == "1"
 
         fun setMuted(context: Context, on: Boolean) = save(context, mapOf("mute" to if (on) "1" else "0"))
 
+        /** The explicit language from Settings wins over the build and Chinese defaults. */
         fun uiLanguage(context: Context): String {
             val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString("lang", "").orEmpty().trim().lowercase()
@@ -797,12 +790,12 @@ object VoiceConfig {
             if (saved == LANG_ZH) return LANG_ZH
             // The build's `DEFAULT_LANG` (local.properties) is the language of a
             // device nobody has picked for yet. It sits below the saved choice
-            // and above the system locale; anything but zh/en reads as unset.
+            // and above the Chinese default; anything but zh/en reads as unset.
             when (BuildConfig.DEFAULT_LANG.trim().lowercase()) {
                 LANG_EN -> return LANG_EN
                 LANG_ZH -> return LANG_ZH
             }
-            return if (java.util.Locale.getDefault().language == "zh") LANG_ZH else LANG_EN
+            return LANG_ZH
         }
 
         /**

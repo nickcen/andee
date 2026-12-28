@@ -7,6 +7,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -16,6 +18,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.annotation.StringRes
 import net.kuafuai.andee.R
 import net.kuafuai.andee.config.BrainConfig
@@ -24,8 +27,7 @@ import net.kuafuai.andee.config.Notebook
 import net.kuafuai.andee.config.Vault
 import net.kuafuai.andee.config.VoiceConfig
 import net.kuafuai.andee.i18n.AppLocale
-import net.kuafuai.andee.wake.WakeTemplates
-import net.kuafuai.andee.wake.WakeWord
+import net.kuafuai.andee.net.RedbookTaskClient
 
 /**
  * Settings overlay for editing [VoiceConfig].
@@ -385,7 +387,16 @@ class SettingsUi(
         // the notebook's review settings and no door to the friends list.
         themeSection(form)
         expressionsSection(form)
-        wakeSection(form)
+        val redbook = group(form, lctx.getString(R.string.redbook_settings))
+        val savedEndpoint = saved["redbook_endpoint"].orEmpty()
+        val server = RedbookServerPicker(context, lctx, savedEndpoint) {
+            fields["redbook_key"]?.setText("")
+        }
+        rowLabel(redbook, lctx.getString(R.string.redbook_server_address))
+        redbook.addView(server, rowParams(dp(5)))
+        picks["redbook_endpoint"] = { server.endpoint }
+        field(redbook, "redbook_key", lctx.getString(R.string.redbook_key), secret = true)
+        if (savedEndpoint != server.endpoint) fields["redbook_key"]?.setText("")
         notebookSection(form)
         gearSection(form)
         notifySection(form)
@@ -760,179 +771,11 @@ class SettingsUi(
         // The two sets of rows are mutually exclusive and are not two flavours
         // of the same thing: 火山's are endpoints and resource ids, Google's are
         // a project, a location and two model names.
-        val voiceBlock = block(panel)
-        // 听（识别）：谁把用户的话转成文字。系统引擎没有识别器，所以这一
-        // 侧只有 火山/谷歌。
-        rowLabel(voiceBlock, lctx.getString(R.string.settings_voice_hear_provider))
-        var applyProvider: ((String, Boolean) -> Unit)? = null
-        val provider = segmented(
-            voiceBlock,
-            "voice_provider",
-            listOf(
-                // 火山 first, because the first option is the fallback when
-                // nothing is saved — and for every device that predates this
-                // row, 火山 is what it has been running. See
-                // [VoiceConfig.voiceProvider].
-                VoiceConfig.VOICE_HUOSHAN to lctx.getString(R.string.settings_voice_provider_huoshan),
-                VoiceConfig.VOICE_GOOGLE to lctx.getString(R.string.settings_voice_provider_google),
-            ),
-        ) { applyProvider?.invoke(it, true) }
-
-        // 说（朗读）：谁把答案读出来。可以选系统自带的引擎——免费、离线。
-        rowLabel(voiceBlock, lctx.getString(R.string.settings_voice_speak_provider))
-        var speakPicked = ""
-        val speak = segmented(
-            voiceBlock,
-            "speak_provider",
-            listOf(
-                VoiceConfig.VOICE_HUOSHAN to lctx.getString(R.string.settings_voice_provider_huoshan),
-                VoiceConfig.VOICE_GOOGLE to lctx.getString(R.string.settings_voice_provider_google),
-                VoiceConfig.VOICE_SYSTEM to lctx.getString(R.string.settings_voice_provider_system),
-            ),
-        ) {
-            speakPicked = it
-            applyProvider?.invoke(provider, true)
-        }
-        speakPicked = speak
-
-        // 火山: previously in 高级 → 火山. Rows copy that section's labels,
-        // which still describe exactly these keys.
-        val huoshanBlock = block(voiceBlock)
-        field(
-            huoshanBlock,
-            "api_key",
-            lctx.getString(R.string.settings_voice_api_key),
-            hint = lctx.getString(R.string.settings_voice_api_key_hint),
-            secret = true,
-        )
-        // Same line, same reason, under the voice key: this is the other half
-        // of what CodeFlying would hand over for free.
-        linkNote(huoshanBlock, lctx.getString(R.string.settings_no_key_use_codeflying)) {
-            pickBrain(VoiceConfig.BRAIN_CODEFLYING)
-        }
-        field(huoshanBlock, "asr_endpoint", lctx.getString(R.string.settings_voice_asr_endpoint), hint = VoiceConfig.DEFAULT_ASR_ENDPOINT)
-        field(huoshanBlock, "asr_resource_id", lctx.getString(R.string.settings_voice_asr_resource_id), hint = VoiceConfig.DEFAULT_ASR_RESOURCE)
-        field(huoshanBlock, "tts_endpoint", lctx.getString(R.string.settings_voice_tts_endpoint), hint = VoiceConfig.DEFAULT_TTS_ENDPOINT)
-        field(huoshanBlock, "tts_resource_id", lctx.getString(R.string.settings_voice_tts_resource_id), hint = VoiceConfig.DEFAULT_TTS_RESOURCE)
-        field(
-            huoshanBlock,
-            "tts_sample_rate",
-            lctx.getString(R.string.settings_voice_tts_sample_rate),
-            numeric = true,
-        )
-
-        // ---- Google: one Vertex Express key, two protocols ----
-        //
-        // Every hint here is the value a blank row resolves to, from the same
-        // constants [VoiceConfig.load] reads — the same rule the LLM rows
-        // follow, for the same reason: a card that advertises a model but
-        // silently calls another is lying where the user goes to decide.
-        // A blank row means "use whatever the build carries", which for a
-        // packaged-for-Google APK is a real key and a real project number. So
-        // the hint has to say that, or the user reads an empty box as "not set
-        // up" while the device is happily talking to Google with a credential
-        // they never typed. The key's *value* is never shown — a settings card
-        // is not a place to print a secret — but the project number is not one,
-        // and printing it is how the row can be checked at a glance.
-        val builtInKey = VoiceConfig.googleApiKeyDefault()
-        val builtInProject = VoiceConfig.googleProjectDefault()
-
-        val googleBlock = block(voiceBlock)
-        field(
-            googleBlock,
-            "google_api_key",
-            lctx.getString(R.string.settings_google_api_key),
-            hint = if (builtInKey.isNotEmpty()) {
-                lctx.getString(R.string.settings_google_key_builtin)
-            } else {
-                lctx.getString(R.string.settings_google_api_key_hint)
-            },
-            secret = true,
-        )
-        linkNote(googleBlock, lctx.getString(R.string.settings_no_key_use_codeflying)) {
-            pickBrain(VoiceConfig.BRAIN_CODEFLYING)
-        }
-        field(
-            googleBlock,
-            "google_project",
-            lctx.getString(R.string.settings_google_project),
-            hint = builtInProject.ifEmpty {
-                lctx.getString(R.string.settings_google_project_hint)
-            },
-        )
-        field(
-            googleBlock,
-            "google_location",
-            lctx.getString(R.string.settings_google_location),
-            hint = VoiceConfig.googleLocationDefault(),
-        )
-        field(
-            googleBlock,
-            "google_asr_model",
-            lctx.getString(R.string.settings_google_asr_model),
-            hint = VoiceConfig.googleAsrModelDefault(),
-        )
-        field(
-            googleBlock,
-            "google_tts_model",
-            lctx.getString(R.string.settings_google_tts_model),
-            hint = VoiceConfig.googleTtsModelDefault(),
-        )
-        field(
-            googleBlock,
-            "google_base_url",
-            lctx.getString(R.string.settings_google_base_url),
-            hint = VoiceConfig.googleBaseUrlDefault(),
-        )
-        field(
-            googleBlock,
-            "google_language",
-            lctx.getString(R.string.settings_google_language),
-            hint = lctx.getString(R.string.settings_google_language_hint),
-        )
-        note(googleBlock, lctx.getString(R.string.settings_voice_google_note))
-
-        applyProvider = { p, animate ->
-            // A provider's block is shown if it is picked on *either* side. The
-            // blocks hold both the hearing and speaking rows, so hiding one
-            // because the *hearing* picker does not name it would bury the key
-            // field for the provider the *speaking* picker just chose.
-            val useHuoshan = p == VoiceConfig.VOICE_HUOSHAN || speakPicked == VoiceConfig.VOICE_HUOSHAN
-            val useGoogle = p == VoiceConfig.VOICE_GOOGLE || speakPicked == VoiceConfig.VOICE_GOOGLE
-            Glass.setVisible(huoshanBlock, useHuoshan, animate)
-            Glass.setVisible(googleBlock, useGoogle, animate)
-        }
-        applyProvider(provider, false)
-
-        // **The voice block is not drawn at all under the hosted backend**, and
-        // not merely disabled. There, [VoiceConfig.voiceProvider] pins 火山 and
-        // [VoiceConfig.load] takes every endpoint and credential from the build
-        // — so every control in this block is read by nothing. A row the user
-        // can edit that changes no behaviour is the small lie this card exists
-        // to avoid, and the honest surface for "what is actually in use" is the
-        // self-check page, which grades the real provider rather than a saved
-        // string.
-        //
-        // **Its flip belongs to the mode picker, not to this build pass.** It
-        // used to be a lone `setVisible` evaluated once here, against the
-        // *saved* mode, so picking 本机 out of CodeFlying left the block hidden
-        // until 保存 rebuilt the card — a control that only appears if you
-        // press the button standing next to it. Same condition; the difference
-        // is that it is asked of the value the user just picked, through
-        // [VoiceConfig.resolveBrainMode], so a build that does not enable
-        // CodeFlying still shows the block its runtime is actually reading.
-        //
-        // One block visible at a time. Simultaneous flips so the card's total
-        // height barely moves — see the old comment, still true.
         applyMode = { m, animate ->
             Glass.setVisible(hubBlock, m == VoiceConfig.BRAIN_HUB, animate)
             Glass.setVisible(cfBlock, m == VoiceConfig.BRAIN_CODEFLYING, animate)
             Glass.setVisible(localBlock, m == VoiceConfig.BRAIN_LOCAL, animate)
             Glass.setVisible(thinkingBlock, m != VoiceConfig.BRAIN_HUB, animate)
-            // Keyed on the tab the user is looking at, not on what the build
-            // can resolve it to: CodeFlying carries its own voice, and a voice
-            // key row under that tab is a row nothing reads.
-            Glass.setVisible(voiceBlock, m != VoiceConfig.BRAIN_CODEFLYING, animate)
         }
         applyMode(mode, false)
         applyThinking = { th, animate ->
@@ -1011,91 +854,6 @@ class SettingsUi(
      * rather than on the ball because it is a once-per-device chore — see
      * [WakeEnrollUi].
      */
-    private fun wakeSection(form: LinearLayout) {
-        val panel = group(form, lctx.getString(R.string.settings_section_wake))
-        fun summary(): String =
-            if (WakeTemplates.enrolled(context)) {
-                lctx.getString(R.string.settings_wake_enrolled)
-            } else {
-                lctx.getString(R.string.settings_wake_not_enrolled)
-            }
-
-        val state = TextView(context).apply {
-            text = summary()
-            textSize = Glass.Type.CAPTION
-            setTextColor(Color.parseColor(Glass.LABEL))
-            setLineSpacing(dp(3).toFloat(), 1f)
-        }
-        panel.addView(state, rowParams(0))
-
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(button(lctx.getString(R.string.settings_wake_record), filled = false) {
-            WakeEnrollUi(context) { state.text = summary() }.show()
-        })
-        row.addView(View(context), LinearLayout.LayoutParams(dp(8), 1))
-        row.addView(button(lctx.getString(R.string.common_clear), filled = false) {
-            WakeTemplates.clear(context)
-            WakeWord.reload()
-            state.text = summary()
-        })
-        panel.addView(row, rowParams(dp(12)))
-
-        // How strictly the phrase has to match. Written the instant it is
-        // tapped, like the screen-off switch below: the listener reads it on
-        // every segment, so the next thing said is judged by the new value.
-        // 严格 leftmost, the direction an unreadable value falls back to.
-        rowLabel(panel, lctx.getString(R.string.settings_wake_sens))
-        val sens = segments(
-            options = listOf(
-                VoiceConfig.WAKE_STRICT to lctx.getString(R.string.settings_wake_sens_strict),
-                VoiceConfig.WAKE_NORMAL to lctx.getString(R.string.settings_wake_sens_normal),
-                VoiceConfig.WAKE_LOOSE to lctx.getString(R.string.settings_wake_sens_loose),
-                VoiceConfig.WAKE_LOOSER to lctx.getString(R.string.settings_wake_sens_looser),
-            ),
-            picked = VoiceConfig.wakeSensitivity(context),
-            radius = dp(13),
-        ) { VoiceConfig.setWakeSensitivity(context, it) }
-        panel.addView(sens, rowParams(dp(7)))
-        note(panel, lctx.getString(R.string.settings_wake_sens_note))
-
-        // The screen-off half of the wake word, as one button that carries its
-        // own state. Two buttons in a picker would read as a choice to make;
-        // this is a thing that is on or off, and tapping it says which.
-        //
-        // Written straight through rather than on 保存, like the language and
-        // the ball's look: the gate that reads it reconsiders ten times a
-        // second, so the new answer is live before the finger is off the
-        // button, and there is nothing left here for a 保存 to confirm.
-        val lockedBtn = button("", filled = false) {}
-        fun paintLocked() {
-            val on = VoiceConfig.wakeWhileLocked(context)
-            lockedBtn.text = lctx.getString(
-                if (on) R.string.settings_wake_locked_on else R.string.settings_wake_locked_off,
-            )
-            // Same pair [button] picks with, so the on state reads as the
-            // filled chip it would have been had it been born on.
-            lockedBtn.setTextColor(Color.parseColor(if (on) Glass.ON_TINT else Glass.LABEL))
-            lockedBtn.background =
-                if (on) Glass.tinted(context, dp(24)) else Glass.panel(context, dp(24))
-        }
-        lockedBtn.setOnClickListener {
-            VoiceConfig.setWakeWhileLocked(context, !VoiceConfig.wakeWhileLocked(context))
-            paintLocked()
-        }
-        paintLocked()
-        panel.addView(lockedBtn, rowParams(dp(12)))
-        // The cost, said out loud next to the switch rather than buried in a
-        // README: with the screen off this holds the microphone open, and the
-        // platform says so on the status bar whether we mention it or not.
-        note(panel, lctx.getString(R.string.settings_wake_locked_note))
-    }
-
-    /**
-     * Same shape as [wakeSection], and for the same reason: the real screen is
-     * its own overlay ([VaultUi]) because the list grows and this card is
-     * already full. Only the count and the door belong here.
-     */
-
     /**
      * The 朋友 (peers) door, moved here from the control bar so that bar had room for the quit key (issue #44).
      * Only shown when the host wires [onOpenFriends]; a test or a hub-only build without peers draws nothing.
@@ -1990,7 +1748,38 @@ class SettingsUi(
         return out
     }
 
+    private var pairingField: EditText? = null
+
     private fun saveAndHide() {
+        val keyField = fields["redbook_key"]
+        val readEndpoint = picks["redbook_endpoint"]
+        if (keyField != null && pairingField === keyField) return
+        val code = keyField?.text?.toString()?.trim().orEmpty()
+        if (keyField == null || readEndpoint == null || !RedbookTaskClient.isPairingCode(code)) {
+            saveSettings()
+            return
+        }
+        val endpoint = readEndpoint()
+
+        pairingField = keyField
+        Toast.makeText(lctx, R.string.redbook_loading_config, Toast.LENGTH_SHORT).show()
+        RedbookTaskClient.loadSetup(endpoint, code, Handler(Looper.getMainLooper())) { setup ->
+            if (pairingField !== keyField) return@loadSetup
+            pairingField = null
+            if (!keyField.isAttachedToWindow || fields["redbook_key"] !== keyField ||
+                keyField.text.toString().trim() != code || picks["redbook_endpoint"]?.invoke() != endpoint
+            ) return@loadSetup
+            if (setup == null) {
+                Toast.makeText(lctx, R.string.redbook_load_failed, Toast.LENGTH_LONG).show()
+                return@loadSetup
+            }
+            RedbookTaskClient.cacheModel(context, endpoint, setup.key, setup.model)
+            keyField.setText(setup.key)
+            saveSettings()
+        }
+    }
+
+    private fun saveSettings() {
         val updates = mutableMapOf<String, String>()
         for ((k, et) in fields) {
             val v = et.text?.toString()?.trim().orEmpty()
@@ -1999,7 +1788,7 @@ class SettingsUi(
             // deletes the pref when it sees one. Non-overridable keys only go
             // in when non-empty, so an untouched field doesn't wipe a saved
             // value.
-            if (v.isNotEmpty() || k in VoiceConfig.OVERRIDE_KEYS) {
+            if (v.isNotEmpty() || k == "redbook_key" || k in VoiceConfig.OVERRIDE_KEYS) {
                 updates[k] = v
             }
         }

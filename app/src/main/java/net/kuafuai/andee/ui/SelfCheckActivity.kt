@@ -426,24 +426,15 @@ class SelfCheckActivity : StageActivity() {
                 context = this,
                 host = stage,
                 onOpenFinding = { openOnboardingFinding(it) },
-                onOpenUrl = { url ->
-                    openErrand(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                },
                 onSaveModel = { updates ->
                     val beforeHub = VoiceConfig.hubConfig(this)
                     val beforeBrain = VoiceConfig.brainConfig(this)
                     VoiceConfig.save(this, updates)
                     BodyCoreService.get()
-                        ?.reconcileBackendAfterSettings(beforeHub, beforeBrain)
-                },
-                onPrefsChanged = {
-                    // The ball window is hidden, not gone: its strings and its
-                    // speaker key are repainted in place so it comes back right.
-                    paintedLang = VoiceConfig.uiLanguage(this)
-                    BodyCoreService.get()?.ballWindow()?.let { w ->
-                        w.setMuted(VoiceConfig.muted(this))
-                        w.onLocaleChanged()
-                    }
+                        ?.let {
+                            it.reconcileBackendAfterSettings(beforeHub, beforeBrain)
+                            it.connectRedbook()
+                        }
                 },
                 onComplete = {
                     // Normally onStageLeaving clears this a moment later. Do it

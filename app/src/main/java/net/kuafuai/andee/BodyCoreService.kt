@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import net.kuafuai.andee.asr.AsrController
 import net.kuafuai.andee.asr.VoiceExitCommand
 import net.kuafuai.andee.audio.AudioIO
 import net.kuafuai.andee.brain.SpeechMood
@@ -23,7 +22,6 @@ import net.kuafuai.andee.net.BodyWsServer
 import net.kuafuai.andee.net.CommandDispatcher
 import net.kuafuai.andee.screen.ScreenController
 import net.kuafuai.andee.text.stripMarkdown
-import net.kuafuai.andee.tts.TtsController
 import net.kuafuai.andee.ui.EdgeRippleUi
 import net.kuafuai.andee.ui.FloatingWindowUi
 import net.kuafuai.andee.ui.SettingsUi
@@ -118,8 +116,6 @@ class BodyCoreService : Service() {
     private var pendingTask: String? = null
 
     private lateinit var audio: AudioIO
-    private lateinit var asr: AsrController
-    private lateinit var tts: TtsController
 
     /**
      * The last finished answer, kept for exactly one reason: if speaking it
@@ -190,19 +186,6 @@ class BodyCoreService : Service() {
     // drains must not start another turn in the gap before onDestroy runs.
     @Volatile
     private var exitRequested = false
-
-    /**
-     * Does the last final answer leave the conversation open?
-     *
-     * Written by [onBrainFinal] from the brain's own judgment — a reply that
-     * settles the matter ends with `[END]` (see [END_MARKER]) and flips this
-     * to false — and read once, by [followUpWindow], when the answer has
-     * finished being read aloud. Default true so a brain that never emits the
-     * marker keeps today's always-listen behaviour: the mic closing is
-     * opt-in per reply, never a device-side guess.
-     */
-    @Volatile
-    private var expectFollowUp = true
 
     /**
      * Whether the card was full size when the typing field opened.
@@ -276,7 +259,7 @@ class BodyCoreService : Service() {
                 // 已停止 ahead of 听着… — three side effects for a tap that
                 // only ever meant "listen".
                 if (dispatcher.isTaskActive()) stopEverything()
-                startTurn()
+                toggleTyping()
             }
 
             override fun onSettingsClick() {
@@ -312,16 +295,6 @@ class BodyCoreService : Service() {
                 toggleTyping(then = what)
             }
 
-            override fun onPushToTalkStart(): Boolean = beginPushToTalk()
-
-            override fun onPushToTalkStop() {
-                endPushToTalk(cancel = false)
-            }
-
-            override fun onPushToTalkCancel() {
-                endPushToTalk(cancel = true)
-            }
-
             override fun onLongPress() {
                 // Long-press the ball — folded or not — asks for the full card
                 // back: the scrollback and the control bar only exist at full
@@ -336,22 +309,6 @@ class BodyCoreService : Service() {
 
             override fun onScenesClick() {
                 openScenes()
-            }
-
-            override fun onMuteToggle() {
-                val on = !net.kuafuai.andee.config.VoiceConfig.muted(this@BodyCoreService)
-                net.kuafuai.andee.config.VoiceConfig.setMuted(this@BodyCoreService, on)
-                if (on) tts.stopSpeaking()
-                window.setMuted(on)
-            }
-
-            override fun onWakeToggle() {
-                // Issue #45: flip the wake-listening master switch. The gate reads it on the next ~100 ms poll, so
-                // turning it off releases the microphone (status-bar dot out) without touching the enrolled templates.
-                // No model, no voice -- a local control for a user who only types.
-                val on = !net.kuafuai.andee.config.VoiceConfig.wakeListeningOn(this@BodyCoreService)
-                net.kuafuai.andee.config.VoiceConfig.setWakeListeningOn(this@BodyCoreService, on)
-                window.setWakeListening(on)
             }
 
             override fun onOpenCommunityLink(url: String) {
@@ -370,12 +327,10 @@ class BodyCoreService : Service() {
             }
 
             override fun onWikiOpen(id: String) {
-                stopFollowUpListening()
                 net.kuafuai.andee.ui.NotebookUi(this@BodyCoreService, startWiki = id).show()
             }
 
             override fun onWeChatClick() {
-                stopFollowUpListening()
                 net.kuafuai.andee.ui.WeChatQrUi(this@BodyCoreService).show()
             }
 
@@ -386,7 +341,6 @@ class BodyCoreService : Service() {
             override fun onOpenTask(taskId: String) = openTasksCard(taskId)
 
             override fun onNotebookClick() {
-                stopFollowUpListening()
                 net.kuafuai.andee.ui.NotebookUi(
                     this@BodyCoreService,
                     // 打算 → 告诉它一句: an ordinary typed turn, so the model adjusts its own plan.
@@ -395,7 +349,6 @@ class BodyCoreService : Service() {
             }
 
             override fun onFriendsClick() {
-                stopFollowUpListening()
                 if (::peers.isInitialized) net.kuafuai.andee.ui.PeersUi(this@BodyCoreService, peers).show()
             }
 
@@ -688,27 +641,10 @@ class BodyCoreService : Service() {
         recordChip = net.kuafuai.andee.ui.RecordChipUi(this)
 
         audio = AudioIO()
-        tts = TtsController(this, audio, window)
-        // Follow-up window: when an answer has finished draining, the mic
-        // opens by itself for a short beat — as if the user had pressed the
-        // talk button the moment the ball went quiet. A conversation where
-        // "再帮我…" lands right on the heels of the answer, no reaching for
-        // the ball, no wake word. If the user says nothing the recorder's own
-        // silence watchdog closes it again in ~3 s — the same close as a
-        // manual press that went nowhere, not a new code path.
-        tts.onDrained = { ui.post { followUpWindow() } }
-        // An answer that could not be spoken is not an answer that failed: the
-        // words are already a row in the scrollback by the time speaking
-        // starts. Folded, though, that row is `GONE` — so this is where a
-        // device with no working speaker still manages to say something.
-        tts.onUnavailable = { ui.post { showAnswerAsCard() } }
         // The field the user types into. A window of its own, and an Activity
         // rather than an overlay — an overlay window cannot raise the soft
         // keyboard on this ROM. See ui/TextInputActivity.
         net.kuafuai.andee.ui.TextInputActivity.onSubmit = { text, images -> submitUserTurn(text, "typed", images) }
-        net.kuafuai.andee.ui.TextInputActivity.onPushStart = { beginPushToTalk() }
-        net.kuafuai.andee.ui.TextInputActivity.onPushStop = { endPushToTalk(cancel = false) }
-        net.kuafuai.andee.ui.TextInputActivity.onPushCancel = { endPushToTalk(cancel = true) }
         // The camera and the photo picker are other apps' windows, and the card
         // is an overlay that sorts above them — so it steps aside while they are up.
         net.kuafuai.andee.ui.TextInputActivity.onAway = { window.setAway(it) }
@@ -721,22 +657,6 @@ class BodyCoreService : Service() {
             if (it == 0) android.util.Log.i("Body", "field released the card")
             window.setTypingTop(it)
         }
-        asr = AsrController(
-            this, audio, window,
-            onTranscript = { text, userInitiated ->
-                voiceFailureReported = false
-                if (VoiceExitCommand.matches(text, userInitiated)) {
-                    // Recognition runs on the ASR executor; stopping a task
-                    // and the service belongs on the main thread. Handle this
-                    // before card answers or either brain can consume it.
-                    ui.post { exitByVoice() }
-                } else {
-                    submitUserTurn(text, "voice")
-                }
-            },
-            onError = { msg -> reportVoiceFailure(msg) },
-        )
-
         // The meeting recorder shares the one AudioIO with the voice turn, so
         // only one of them can ever be live — see [startTurn], where a ball tap
         // during a meeting means "end it" rather than "talk to me".
@@ -868,9 +788,7 @@ class BodyCoreService : Service() {
             // only way the brain learns the user is done with it. See
             // [notifyPageClosed].
             onPageClosed = { title, seconds -> notifyPageClosed(title, seconds) },
-            // The ask/alert cards speak their text; the mute rules live here,
-            // not in the dispatcher. See [speakCardText].
-            sayAloud = { text, listen -> speakCardText(text, listen) },
+            sayAloud = { _, _ -> false },
             // The card's 运行 button lives here (it needs the brain to wake
             // on a stop); the dispatcher only forwards the call.
             onCardFlowRun = { flow -> runFlowFromUi(flow) },
@@ -906,8 +824,9 @@ class BodyCoreService : Service() {
         // The settings card's factory reset is quiet too, for a different
         // reason: it opens the onboarding, whose model page says it — see
         // [applyFactoryReset].
+        registerScreenEvents()
+        connectRedbook(startup = true)
         startBrain(announce = false)
-        startWakeWord()
         startPlanMind()
         runStartupSelfCheck()
 
@@ -1146,82 +1065,6 @@ class BodyCoreService : Service() {
     }
 
     /**
-     * Open the mic for a turn — the one path, whether the user tapped the ball
-     * or said the wake phrase.
-     *
-     * A toggle rather than a start: tapping the listening ball is how you take
-     * it back. The wake word never reaches the "off" half of that, because
-     * [WakeWord]'s gate closes its own microphone while this turn is live.
-     *
-     * During a meeting the ball means one thing only: end it. That is not a
-     * special case bolted on — it is the *only* control the user has left,
-     * since the recorder holds the microphone and the wake word is gated off,
-     * so they cannot ask for anything by voice. It also closes a trap: the two
-     * share one [AudioIO], and [AsrController.isActive] is literally
-     * `audio.isStreaming()`, so without this a tap would fall into the "off"
-     * half of the toggle and tear the recording down with no error anywhere.
-     */
-    private fun startTurn() {
-        if (exitRequested) return
-        if (meeting.isActive()) {
-            meeting.stopFromUser()
-            return
-        }
-
-        if (net.kuafuai.andee.device.CallState.isActive) {
-            window.setSubtitle(
-                AppLocale.str(this, R.string.svc_call_in_progress),
-                FloatingWindowUi.SubtitleKind.FINAL,
-            )
-            return
-        }
-        tts.stopSpeaking()
-        // Talking takes the floor from typing. Leaving both live would put the
-        // keyboard on the user's IME while the brain is about to drive another
-        // app — precisely the state `type_text` fails in.
-        closeTyping()
-        acceptBrainOutput = true
-        // A deliberate press that fails is owed its explanation again.
-        voiceFailureReported = false
-        asr.toggle()
-    }
-
-    /**
-     * A held input-strip button is not [startTurn]: the typing Activity must
-     * stay up until release, and a second press must not toggle off a session
-     * this press did not start. The transcript still uses the one onTranscript
-     * path above, so exit commands and both brains behave exactly as they do
-     * for a ball-initiated voice turn.
-     */
-    private fun beginPushToTalk(): Boolean {
-        if (exitRequested || meeting.isActive() || asr.isActive()) return false
-        if (net.kuafuai.andee.device.CallState.isActive) {
-            window.setSubtitle(
-                AppLocale.str(this, R.string.svc_call_in_progress),
-                FloatingWindowUi.SubtitleKind.FINAL,
-            )
-            return false
-        }
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            // Only an Activity can ask. Its permission result deliberately does
-            // not start recording: the next real hold is the user's consent.
-            toggleTyping(then = "microphone")
-            return false
-        }
-        tts.stopSpeaking()
-        acceptBrainOutput = true
-        voiceFailureReported = false
-        asr.startPushToTalk()
-        return true
-    }
-
-    private fun endPushToTalk(cancel: Boolean) {
-        if (::asr.isInitialized) asr.finishPushToTalk(cancel)
-    }
-
-    /**
      * One turn, one way in.
      *
      * A sentence the user **typed** and a sentence they **said** are the same
@@ -1243,16 +1086,6 @@ class BodyCoreService : Service() {
         if (how == "typed" && images.isEmpty() && VoiceExitCommand.matches(said)) {
             android.util.Log.i("Body", "typed exit phrase: $said")
             exitByVoice()
-            return
-        }
-        // A card is up and waiting for an answer. Voice should answer it
-        // rather than start a new turn — the user spoke to the question on
-        // screen, not to the brain. Match is fuzzy (case-insensitive, prefix),
-        // so "是" / "yes" / "ok" all hit a button labelled "是" or "Yes" or "OK".
-        if (how == "voice" &&
-            net.kuafuai.andee.ui.CardUi.tryAnswerByVoice(said) != net.kuafuai.andee.ui.CardUi.VoiceOutcome.NOT_HANDLED
-        ) {
-            android.util.Log.i("Body", "$how answered card: $said")
             return
         }
         // The owner speaking outranks a friend's request on the same screen: it is cut off, and the friend told so.
@@ -1344,8 +1177,7 @@ class BodyCoreService : Service() {
         // No keyboard to borrow and nothing to switch: the device's own IME is
         // the user's, and this field types on it like any other app's would.
         // Voice and its permission prompt do not need an IME at all.
-        val voiceOnly = then == "voice" || then == "microphone"
-        if (!voiceOnly && net.kuafuai.andee.ui.ImeSwitch.typable(this).isEmpty()) {
+        if (net.kuafuai.andee.ui.ImeSwitch.typable(this).isEmpty()) {
             net.kuafuai.andee.ui.CardUi.error(
                 AppLocale.str(this, R.string.svc_no_typable_ime),
             )
@@ -1428,64 +1260,6 @@ class BodyCoreService : Service() {
         net.kuafuai.andee.ui.ImeSwitch.ensureHumanDefault(this)
     }
 
-    /** A voice failure was already shown; the auto follow-up mic would otherwise repeat it after every answer. */
-    @Volatile
-    private var voiceFailureReported = false
-
-    /**
-     * Voice failed, and the user has to be told *and* offered the way out.
-     *
-     * The way out belongs **on the card**, not in a sentence pointing at the
-     * card's chrome. That was learned the hard way: the message used to name a
-     * button in the top bar, and the top bar is `GONE` while the card is folded
-     * — folded being where this device spends its life — so it was an
-     * instruction to press something that was not on the screen, in the one
-     * state the message existed for. A button on the card cannot be hidden by
-     * the fold. (The way *in* has since moved onto the ball's double-tap, which
-     * is the same lesson applied to the other end: the ball is the one control
-     * that is there in both shapes.)
-     *
-     * The scrollback row is the one [net.kuafuai.andee.ui.CardUi.error] would
-     * have left: the failure outlives the card timing out.
-     */
-    private fun reportVoiceFailure(msg: String) {
-        // Serialize the error card with exit: an ASR callback can arrive while
-        // its socket is being closed, after the user has already left.
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            ui.post { reportVoiceFailure(msg) }
-            return
-        }
-        if (exitRequested) return
-        android.util.Log.w("Body", "voice failed: $msg")
-        if (voiceFailureReported) return
-        voiceFailureReported = true
-        net.kuafuai.andee.ui.ChatHistory.addError(
-            AppLocale.str(this, R.string.svc_voice_error_line, msg)
-        )
-        // The labels are held here and used **twice**: once to build the card,
-        // once to recognise the answer. `CardUi` hands the handler back the
-        // string it displayed, so a translated label tested against a
-        // hardcoded one would never match — the button would look fine and do
-        // nothing. One lookup, two uses, and that failure cannot happen.
-        val dismiss = AppLocale.str(this, R.string.card_ack)
-        val typeInstead = AppLocale.str(this, R.string.svc_btn_type_instead)
-        val choices = if (net.kuafuai.andee.ui.ImeSwitch.typable(this).isEmpty()) {
-            // Nothing on this device can be typed on. Offering the button would
-            // be the same lie in a different shape.
-            listOf(dismiss)
-        } else {
-            listOf(typeInstead, dismiss)
-        }
-        android.util.Log.i("Body", "voice failed → offering ${choices.first()} on the card")
-        net.kuafuai.andee.ui.CardUi.ask(
-            AppLocale.str(this, R.string.svc_voice_failed, msg),
-            choices,
-        ) { r ->
-            android.util.Log.i("Body", "voice-failure card answered: ${r.button} (${r.how})")
-            if (r.button == typeInstead) toggleTyping()
-        }
-    }
-
     /**
      * The device is up and cannot answer anything — no brain configured, or a
      * key missing. Say so, and put the fix on the same card: the settings card
@@ -1497,7 +1271,7 @@ class BodyCoreService : Service() {
      *
      * [what] arrives already localised — the two callers are the only places
      * that know which brain is missing, so they hand in the sentence. Same
-     * one-lookup-two-uses rule as [reportVoiceFailure] for the button.
+     * label is looked up once and reused by the handler.
      *
      * @param card false to write the scrollback row and skip the interruption.
      *   Only the service's own start passes false, and only because
@@ -1554,109 +1328,18 @@ class BodyCoreService : Service() {
     }
 
 
-    /**
-     * The mic window that opens by itself after an answer drains.
-     *
-     * Only when the answer left the conversation open — [expectFollowUp], the
-     * brain's own judgment carried on the `[END]` marker ([END_MARKER]). A mic
-     * that opens after every reply overhears the room: people chat near a
-     * tablet that just finished a task, and answering chatter that was not
-     * addressed to it is butting in, not helpfulness. A brain that never
-     * emits the marker keeps the old always-listen behaviour, so this gate
-     * fails open.
-     *
-     * Reuses [startTurn]'s machinery minus the toggle ambiguity: startTurn is
-     * a press-to-toggle and would CLOSE a recording if one were somehow
-     * already live. This always opens, and only when nothing else holds the
-     * mic — the user may have started talking before the window fired (they
-     * don't wait for our window), in which case their own press wins and
-     * this is a no-op. The recorder's silence watchdog (3 s) is the close:
-     * nothing said → quietly shuts, no task, no card, ball back to idle.
-     *
-     * The user is never locked out by a closed window: the wake word
-     * ([startWakeWord]) and a tap on the ball ([startTurn]) still open a
-     * turn whenever they want one.
-     *
-     * Main thread only (posted by [tts.onDrained]).
-     */
-    private fun followUpWindow() {
-        if (exitRequested || !expectFollowUp) return
-        if (asr.isActive() || tts.isSpeaking() || meeting.isActive() ||
-            net.kuafuai.andee.device.CallState.isActive
-        ) return
-        // One of our own cards is in front: the user is working with the UI,
-        // not waiting to answer aloud — a mic that opens here is the conflict
-        // where card taps happen "while Andee listens" and the card's own TTS
-        // plays into the open mic. The card's buttons and the ball remain the
-        // ways to answer.
-        if (net.kuafuai.andee.ui.OwnCard.showing) return
-        asr.toggle(userInitiated = false)   // the 3 s silence watchdog closes it
-    }
+    @Volatile private var screenOn = true
 
-    /**
-     * The user's own wake word as a second way to press the ball.
-     *
-     * The gate is the whole contract with [WakeWord]: it holds the microphone
-     * only while every one of these is true, and lets go within ~100 ms of any
-     * of them turning false.
-     *
-     * - **Listening is allowed.** Screen on, or the user left 锁屏时也听 on —
-     *   see [wakeListeningAllowed]. This term used to be the screen alone, and
-     *   that is the whole reason a phone in a pocket answered nothing.
-     * - **ASR idle.** The turn's own recorder must never lose a race to the one
-     *   listening for a wake word.
-     * - **TTS quiet.** Otherwise Andee can hear itself say something close to
-     *   the wake word and wake up to its own voice.
-     * - **No meeting running.** `asr.isActive()` happens to cover this today
-     *   (it is `audio.isStreaming()`, which a meeting also sets), but that is a
-     *   coincidence inside a method named for the ASR. Spelled out so a future
-     *   narrowing of that method doesn't hand the wake word the microphone in
-     *   the middle of an hour-long recording.
-     */
-    private fun startWakeWord() {
+    private fun registerScreenEvents() {
         screenOn = (getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive
         androidx.core.content.ContextCompat.registerReceiver(
-            this,
-            screenReceiver,
-            android.content.IntentFilter().apply {
-                addAction(android.content.Intent.ACTION_SCREEN_ON)
-                addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            this, screenReceiver, android.content.IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS)
-            },
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        net.kuafuai.andee.wake.WakeWord.init(
-            this,
-            gate = {
-                !exitRequested && net.kuafuai.andee.config.VoiceConfig.wakeListeningOn(this@BodyCoreService) && wakeListeningAllowed() && !asr.isActive() && !tts.isSpeaking() &&
-                        !meeting.isActive() && !net.kuafuai.andee.device.CallState.isActive &&
-                        !net.kuafuai.andee.audio.Earcon.isSounding()
-            },
-            onWake = { ui.post { if (!asr.isActive()) startTurn() } },
-        )
-        net.kuafuai.andee.wake.WakeWord.start()
     }
-
-    @Volatile
-    private var screenOn = true
-
-    /**
-     * Whether the wake listener may hold the microphone right now.
-     *
-     * Screen on is the old rule, and it is still the cheap one: the user is
-     * looking at the device, so listening costs nothing extra and cannot be a
-     * surprise. Screen off is the user's own call — see
-     * [net.kuafuai.andee.config.VoiceConfig.wakeWhileLocked], on unless they
-     * turn it off.
-     *
-     * The reason the second half exists at all: the screen being off is the
-     * normal state of a phone in a pocket, and an assistant that can only be
-     * called while you are already holding it is not one you can call. The cost
-     * — a microphone held continuously and the platform's recording indicator
-     * with it — is stated on the settings row rather than hidden here.
-     */
-    private fun wakeListeningAllowed(): Boolean =
-        screenOn || net.kuafuai.andee.config.VoiceConfig.wakeWhileLocked(this)
 
     private val screenReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
@@ -1923,8 +1606,8 @@ class BodyCoreService : Service() {
 
     override fun onDestroy() {
         exitRequested = true
+        redbookClient?.close()
         acceptBrainOutput = false
-        expectFollowUp = false
         // First, before anything else: the dog is the only thing this service
         // drives that keeps acting after we are gone. Every motion is supposed
         // to end on its own, but "supposed to" is not a reason to leave motors
@@ -1933,12 +1616,9 @@ class BodyCoreService : Service() {
         if (::dogLink.isInitialized) dogLink.close()
         stopBrain()
         stopWsServer()
-        net.kuafuai.andee.wake.WakeWord.stop()
         runCatching { unregisterReceiver(screenReceiver) }
         runCatching { unregisterReceiver(presentReceiver) }
         ui.removeCallbacks(planTickRunnable)
-        if (::asr.isInitialized) asr.shutdown()
-        if (::tts.isInitialized) tts.shutdown()
         // Before audio.release(): it ends the recording, which needs the mic
         // stream to still exist, and flushes the last segment to disk.
         if (::meeting.isInitialized) meeting.shutdown()
@@ -2225,27 +1905,8 @@ class BodyCoreService : Service() {
         return b.build()
     }
 
-    /**
-     * The user has turned to one of our own cards — the follow-up mic that
-     * opened after the last answer (see [followUpWindow]) now has nobody to
-     * hear, and it is actively harmful: it keeps the "listening" state alive
-     * while the user pokes the card, and any TTS the card's own actions
-     * produce (a flow's run result, an alert) plays straight into the open
-     * mic. Close it.
-     *
-     * A mic that belongs to a turn in progress is left alone: the user may be
-     * answering a `ui.ask` right now, and closing it would strand the turn —
-     * that mic has [dispatcher.isTaskActive] behind it.
-     */
-    private fun stopFollowUpListening() {
-        if (!expectFollowUp) return
-        expectFollowUp = false
-        if (asr.isActive() && !dispatcher.isTaskActive()) asr.stop()
-    }
-
     private fun openSettings() {
         if (settings?.isShowing() == true) return
-        stopFollowUpListening()
         // The settings card is focusable and full of text fields, so it takes
         // the keyboard the moment it appears. Leaving ours up would leave two
         // focusable windows fighting, with the user's sentence in the one that
@@ -2266,7 +1927,6 @@ class BodyCoreService : Service() {
             context = this,
             onDismiss = {
                 settings = null
-                voiceFailureReported = false
                 window.onTimelineSettingChanged()
                 if (rebuiltByReset) {
                     rebuiltByReset = false
@@ -2280,6 +1940,7 @@ class BodyCoreService : Service() {
                 // language they just changed away from. The card's own picker
                 // tells us outward; this is the same news arrived from the other
                 // direction, so the card is only repainted, never re-announced.
+                connectRedbook()
                 selfCheck?.repaintForLanguage()
             },
             onFactoryReset = {
@@ -2419,7 +2080,6 @@ class BodyCoreService : Service() {
      */
     private fun openArtifacts() {
         if (artifactsUi?.isShown() == true) return
-        stopFollowUpListening()
         val a = net.kuafuai.andee.ui.ArtifactsUi(
             context = this,
             onOpen = { e -> e.page?.let { openPageFrom(e, it) } },
@@ -2432,7 +2092,6 @@ class BodyCoreService : Service() {
     /** 情景 — the scenes it has learned. Our own surface, like 产物. */
     private fun openScenes() {
         if (scenesUi?.isShown() == true) return
-        stopFollowUpListening()
         val s = net.kuafuai.andee.ui.ScenesUi(this, onRunFlow = { f -> runFlowFromUi(f) })
         scenesUi = s
         s.show()
@@ -2457,14 +2116,13 @@ class BodyCoreService : Service() {
         runCatching { dispatcher.compactForUser() }
         // The run's spoken result would otherwise fight the follow-up mic for
         // the audio path — close the one that is waiting on nobody.
-        stopFollowUpListening()
         Thread {
             runCatching {
                 val scr = screenOrNull()
                     ?: throw IllegalStateException("accessibility is off")
                 val player = net.kuafuai.andee.flow.FlowPlayer(
                     scr,
-                    { text, _ -> speakCardText(text, false) },
+                    { _, _ -> false },
                     { pkg, label -> dispatcher.launchForFlow(pkg, label) },
                 )
                 val res = player.run(flow)
@@ -2518,7 +2176,7 @@ class BodyCoreService : Service() {
                         res.optString("reason").take(120),
                     )
                 }
-                speakCardText(msg, false)
+                ui.post { net.kuafuai.andee.ui.CardUi.alert(msg) {} }
                 if (canHeal) submitFlowHealTurn(flow, res)
                 if (canHandoff) submitFlowHandoffTurn(flow, res)
             }.onFailure { t ->
@@ -2529,10 +2187,9 @@ class BodyCoreService : Service() {
                         t.message ?: "unknown",
                     )
                 }
-                speakCardText(
-                    getString(R.string.flows_ui_run_error, t.message ?: "unknown"),
-                    false,
-                )
+                ui.post {
+                    net.kuafuai.andee.ui.CardUi.error(getString(R.string.flows_ui_run_error, t.message ?: "unknown"))
+                }
             }
         }.start()
     }
@@ -3038,8 +2695,6 @@ class BodyCoreService : Service() {
         pendingArtifact = null
         pendingTopic = null
         pendingTask = null
-        tts.stopSpeaking()
-        if (asr.isActive()) asr.stop()
         // Task over from the device's point of view: whatever the brain had
         // queued up, we've stopped wanting it to move the app.
         dispatcher.cancelTask()
@@ -3086,12 +2741,10 @@ class BodyCoreService : Service() {
             return
         }
         exitRequested = true
-        expectFollowUp = false
         ui.removeCallbacksAndMessages(null)
         stopEverything()
         acceptBrainOutput = false
         net.kuafuai.andee.ui.CardUi.dismissCurrent()
-        net.kuafuai.andee.wake.WakeWord.stop()
         stopSelf()
     }
 
@@ -3311,23 +2964,106 @@ class BodyCoreService : Service() {
         }
     }
 
-    private fun startBrain(announce: Boolean = true) {
-        val bc = net.kuafuai.andee.config.VoiceConfig.brainConfig(this)
-        // One line that answers "is my override in effect?" without reading
-        // shared_prefs over adb. The api key is overridable now, and a setting
-        // whose effect cannot be seen is indistinguishable from one that did not
-        // take. The speaker prints what it is so the imp's voice change is
-        // verifiable the same way — it follows the ball's look, not a setting.
-        android.util.Log.i(
-            "Body",
-            "voice: 火山 key from " +
-                if (net.kuafuai.andee.config.VoiceConfig.usingOwnCredentials(this)) {
-                    "settings"
+    @Volatile private var redbookTurn = false
+    private var redbookClient: net.kuafuai.andee.net.RedbookTaskClient? = null
+    private var redbookEndpoint = ""
+    private var redbookKey = ""
+    private var redbookModel: net.kuafuai.andee.config.BrainConfig? = null
+    @Volatile private var pendingRedbookModel: net.kuafuai.andee.config.BrainConfig? = null
+
+    internal fun loadedRedbookModel() = pendingRedbookModel
+
+    internal fun connectRedbook(startup: Boolean = false) {
+        val settings = net.kuafuai.andee.config.VoiceConfig.current(this)
+        val endpoint = settings["redbook_endpoint"].orEmpty()
+        val key = settings["redbook_key"].orEmpty()
+        if (endpoint == redbookEndpoint && key == redbookKey) return
+        redbookClient?.close()
+        redbookClient = null
+        pendingRedbookModel = null
+        redbookEndpoint = endpoint
+        redbookKey = key
+        if (redbookModel != null) {
+            redbookModel = null
+            stopBrain()
+            startBrain(announce = false)
+        }
+        if (key.isBlank()) return
+        if (!net.kuafuai.andee.net.RedbookTaskClient.validCredentials(endpoint, key)) {
+            net.kuafuai.andee.ui.CardUi.error(AppLocale.str(this, R.string.redbook_invalid_connection))
+            return
+        }
+        pendingRedbookModel = net.kuafuai.andee.net.RedbookTaskClient.cachedModel(this, endpoint, key)
+        if (startup) redbookModel = pendingRedbookModel else applyRedbookModel()
+        redbookClient = net.kuafuai.andee.net.RedbookTaskClient(
+            this, ui, endpoint, key,
+            onModel = {
+                pendingRedbookModel = it
+                applyRedbookModel()
+            },
+            acceptBlocker = {
+                when {
+                    exitRequested -> "service_exiting"
+                    !screenOn -> "screen_off"
+                    screenOrNull() == null -> "screen_controller_unavailable"
+                    dispatcher.isTaskActive() -> "device_task_active"
+                    localBrain?.isBusy() == true -> "brain_busy"
+                    meeting.isActive() -> "meeting_active"
+                    net.kuafuai.andee.device.CallState.isActive -> "call_active"
+                    !settingsCardClosed() -> "settings_open"
+                    net.kuafuai.andee.ui.TextInputActivity.isShowing -> "text_input_open"
+                    else -> null
+                }
+            },
+            execute = { taskId, prompt, maxSteps, publish, commentReply, complete ->
+                if (exitRequested || !screenOn || screenOrNull() == null || dispatcher.isTaskActive() || localBrain?.isBusy() == true ||
+                    meeting.isActive() || net.kuafuai.andee.device.CallState.isActive || !settingsCardClosed()
+                ) {
+                    complete("FAILED", null, "DEVICE_NOT_READY")
                 } else {
-                    "factory"
-                } + ", speaker=" +
-                net.kuafuai.andee.config.VoiceConfig.load(this).ttsSpeaker,
-        )
+                    applyRedbookModel()
+                    val brain = localBrain
+                    if (brain == null || redbookModel == null) {
+                        complete("FAILED", null, "MODEL_NOT_CONFIGURED")
+                    } else {
+                        acceptBrainOutput = true
+                        dispatcher.beginTask()
+                        redbookTurn = true
+                        brain.submitServerTask(prompt, taskId, maxSteps, publish, commentReply) { status, answer, errorCode ->
+                            ui.post {
+                                redbookTurn = false
+                                dispatcher.endTask()
+                            }
+                            complete(status, answer, errorCode)
+                        }
+                    }
+                }
+            },
+        ).also { it.connect() }
+    }
+
+    private fun applyRedbookModel() {
+        val model = pendingRedbookModel ?: return
+        if (model == redbookModel || dispatcher.isTaskActive() || localBrain?.isBusy() == true) return
+        redbookModel = model
+        stopBrain()
+        startBrain(announce = false)
+    }
+
+    private fun settingsCardClosed(): Boolean =
+        settings?.isShowing() != true && !net.kuafuai.andee.ui.CardUi.isCardUp()
+
+    private fun startBrain(announce: Boolean = true) {
+        val serverModel = redbookModel
+        val usesRedbook = net.kuafuai.andee.net.RedbookTaskClient.validCredentials(redbookEndpoint, redbookKey)
+        if (usesRedbook && serverModel == null) {
+            if (net.kuafuai.andee.BuildConfig.DEBUG) android.util.Log.d("AndeeRedbookWs", "Waiting for Redbook model before starting brain")
+            return
+        }
+        val bc = serverModel ?: net.kuafuai.andee.config.VoiceConfig.brainConfig(this)
+        if (serverModel != null && net.kuafuai.andee.BuildConfig.DEBUG) {
+            android.util.Log.d("AndeeRedbookWs", "Starting brain with Redbook model")
+        }
         if (!bc.isLocal) {
             // A device with nowhere to send a sentence is silent, and silence
             // with no explanation reads as broken rather than as unconfigured.
@@ -3442,6 +3178,7 @@ class BodyCoreService : Service() {
      * is started — see [onSweepTimer] for the other half.
      */
     private fun onTurnEnd() {
+        ui.post { if (!exitRequested) applyRedbookModel() }
         val sweep = net.kuafuai.andee.config.VoiceConfig.sweepConfig(this)
         if (!sweep.enabled) return
         net.kuafuai.andee.config.Scheduler.armSweepIn(this, sweep.quietMinutes * 60_000L)
@@ -3708,7 +3445,7 @@ class BodyCoreService : Service() {
         if (exitRequested || localBrain == null) return
         val cfg = net.kuafuai.andee.config.VoiceConfig.brainConfig(this)
         if (cfg.apiKey.isEmpty()) return
-        val free = !dispatcher.isTaskActive() && !audio.isStreamPlaying() && !asr.isActive() && !meeting.isActive()
+        val free = !dispatcher.isTaskActive() && !audio.isStreamPlaying() && !meeting.isActive()
         val brain = localBrain
         val drive = net.kuafuai.andee.config.VoiceConfig.driveEnabled(this)
         planExec.execute {
@@ -3782,7 +3519,7 @@ class BodyCoreService : Service() {
     private fun nudgeGate(): net.kuafuai.andee.ui.NudgeUi.Gate {
         val wait = net.kuafuai.andee.ui.NudgeUi.Gate.WAIT
         if (exitRequested || !window.isShown()) return wait
-        if (net.kuafuai.andee.ui.CardUi.isCardUp() || audio.isStreamPlaying() || asr.isActive()) return wait
+        if (net.kuafuai.andee.ui.CardUi.isCardUp() || audio.isStreamPlaying()) return wait
         if (dispatcher.isTaskActive() || meeting.isActive() || net.kuafuai.andee.ui.TextInputActivity.isShowing) return wait
         val nm = getSystemService(android.app.NotificationManager::class.java)
         if (nm != null && nm.currentInterruptionFilter > android.app.NotificationManager.INTERRUPTION_FILTER_ALL) return wait
@@ -3822,7 +3559,7 @@ class BodyCoreService : Service() {
         Thread {
             val until = android.os.SystemClock.uptimeMillis() + WAKE_PATIENCE_MS
             while (android.os.SystemClock.uptimeMillis() < until &&
-                (audio.isStreamPlaying() || net.kuafuai.andee.ui.CardUi.isAsking() || asr.isActive())
+                (audio.isStreamPlaying() || net.kuafuai.andee.ui.CardUi.isAsking())
             ) {
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
             }
@@ -3942,7 +3679,6 @@ class BodyCoreService : Service() {
      */
     private fun onBrainQuietFinal() {
         if (!acceptBrainOutput || exitRequested) return
-        expectFollowUp = false
         dispatcher.endTask()
         window.clearSubtitle()
         window.setState(FloatingWindowUi.State.IDLE)
@@ -3958,21 +3694,6 @@ class BodyCoreService : Service() {
         // like the feature not existing. See [BrainTrace.current].
         val turn = net.kuafuai.andee.brain.BrainTrace.currentTurn()
         if (acceptBrainOutput && !exitRequested) {
-            // The brain's own verdict on whether this conversation is still
-            // open. Written before the speak below because [followUpWindow]
-            // reads it seconds later, off the TTS drain — see [expectFollowUp].
-            // A reply that ends on a question is waiting for an answer
-            // whatever the model tagged it; a mic that stays shut there is
-            // the one failure the user hears as being ignored.
-            expectFollowUp = !END_MARKER.containsMatchIn(text) ||
-                END_MARKER.replace(text, "").trimEnd().let {
-                    it.endsWith("?") || it.endsWith("？") || it.endsWith("吗") || it.endsWith("呢")
-                }
-            // Markers come out here, with the markdown and before anything
-            // else touches the string. This is the one place the answer is
-            // turned from what the model wrote into what the user gets, and a
-            // tag that survives it reaches *both* the scrollback (visible
-            // junk) and 火山 (read out loud as the word "happy").
             val script = SpeechMood.parse(stripMarkdown(END_MARKER.replace(text, "")))
             val plain = script.text
             // The finished answer is the end of the task as far as the
@@ -3993,82 +3714,9 @@ class BodyCoreService : Service() {
             // folded, the row above is `GONE` and this string is the last copy
             // of the answer on the device. See [showAnswerAsCard].
             lastAnswer = plain
-            // The row above is the answer. speak() deliberately puts
-            // nothing on the live line — the ball's speaking face says
-            // it is being read out, and the words are already up there.
-            //
-            // Silent through a meeting, for two reasons and either
-            // alone would be enough. Our speaker is an inch from the
-            // microphone, so anything said here lands in the
-            // transcript. And [TtsController] holds its own audio
-            // focus gate: a second AudioFocusRequest from this same
-            // process displaces the first (the focus stack is per
-            // request, not per app), so speaking would fire the
-            // recorder's focus-loss callback and end the meeting —
-            // which is exactly what "好的，开始录音了" used to do, one
-            // second in.
-            //
-            // Silent through a phone / VoIP call for the mirror-image
-            // reason: the caller app owns the audio focus, and our
-            // AudioFocusRequest from TTS would displace theirs the
-            // same way it displaces the meeting recorder's. The
-            // scrollback row above is already the answer; the user
-            // reads it after they hang up.
-            // And not when the user has muted answers (the card's 朗读 key): the row above is the answer.
-            val muted = net.kuafuai.andee.config.VoiceConfig.muted(this)
-            if (!meeting.isActive() && !net.kuafuai.andee.device.CallState.isActive && !muted) {
-                tts.speak(plain, script.cues)
-            } else if (muted && !meeting.isActive() && !net.kuafuai.andee.device.CallState.isActive) {
-                // Muted, the answer is never read, and reading is what used to
-                // take the face off THINKING (SPEAKING, then the drain's IDLE).
-                // Without this the ball kept "thinking" after every muted answer
-                // — most visibly when a page was closed and the card unfolded.
-                // Meetings and calls are left as they were: their own state owns the face.
-                window.setState(FloatingWindowUi.State.IDLE)
-            }
+            if (!meeting.isActive()) window.setState(FloatingWindowUi.State.IDLE)
+            if (!redbookTurn) ui.post { showAnswerAsCard() }
         }
-    }
-
-    /**
-     * A card the brain just put up — the `ui.ask` question, the `ui.alert`
-     * notice — read aloud, and the whole of the `tts.speak` tool, which is the
-     * same request without a card. The card is for a user who may be looking
-     * anywhere but the screen; a question nobody hears waits in silence for
-     * its timeout.
-     *
-     * Deliberately the same gates as the `tts.speak` in [onBrainFinal], not a
-     * fresh set: speaking through a meeting would both land in the transcript
-     * and end the meeting via the audio-focus collision, speaking through a
-     * call displaces the caller's focus, and speaking after the user hit stop
-     * is a stopped turn still talking. The dispatcher cannot know any of that,
-     * which is why it hands the text over ([CommandDispatcher.sayAloud])
-     * instead of holding a TTS handle.
-     *
-     * Returns whether the words went to TTS. `ui.ask` / `ui.alert` drop the
-     * answer — their card is the deliverable and it is up either way — but
-     * `tts.speak` IS the utterance, so a refusal has to travel back as a
-     * refusal. Its caller is usually a person recording a demo, and "nothing
-     * happened and nothing said why" is the worst answer to give them.
-     */
-    private fun speakCardText(text: String, listen: Boolean = false): Boolean {
-        if (!acceptBrainOutput) return false
-        if (meeting.isActive() || net.kuafuai.andee.device.CallState.isActive) return false
-        // [listen] is a `ui.ask`: the brain is blocked on this very card and
-        // the user answers it by voice. [CardUi.tryAnswerByVoice] is what makes
-        // that safe, because a sentence spoken while the card is up is
-        // delivered to the card and never starts a turn of its own, which would
-        // queue behind the tool call the card is blocking. That is why the
-        // follow-up mic may open here. It listens once: [AsrController]'s
-        // silence watchdog closes it, and an unanswered question still has the
-        // buttons, the ball and the wake word.
-        //
-        // Everything else stays shut: an `ui.alert` asks nothing, and a
-        // `tts.speak` rehearsal line is not a question the assistant asked, so
-        // the mic must not come up hunting for an answer to either.
-        expectFollowUp = listen
-        val script = SpeechMood.parse(stripMarkdown(text))
-        tts.speak(script.text, script.cues)
-        return true
     }
 
     private fun stopHubClient() {
@@ -4289,13 +3937,10 @@ class BodyCoreService : Service() {
         // One event row, not a made-up user line plus an assistant answer: nobody said anything, a message came in.
         net.kuafuai.andee.ui.PhoneTimeline.told(this, n.optString("app").ifEmpty { "?" }, script.text, n.optString("latest").ifEmpty { n.optString("text") })
         lastAnswer = script.text
-        expectFollowUp = false
         // The brain did not say this — the triage did — so without a note it has no idea it was said, and the user's
         // 「回一下」 a moment later would be about nothing it knows of. Silent, costs no call; the next turn reads it.
         localBrain?.note(net.kuafuai.andee.brain.NotificationTriage.toldNote(n, script.text))
-        if (!meeting.isActive() && !net.kuafuai.andee.device.CallState.isActive) {
-            tts.speak(script.text, script.cues)
-        }
+
     }
 
 
