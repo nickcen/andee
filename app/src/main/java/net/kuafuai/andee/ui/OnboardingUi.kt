@@ -377,7 +377,9 @@ class OnboardingUi(
         val saved = VoiceConfig.current(context)
         val redbook = panel()
         val savedEndpoint = saved["redbook_endpoint"].orEmpty()
-        val accountKey = input("", saved["redbook_key"].orEmpty(), "", secret = true)
+        val accountKey = input("", saved["redbook_key"].orEmpty(), "").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
         body.addView(redbook, spacedParams(12))
         val status = errorLabel()
         body.addView(status, spacedParams(8))
