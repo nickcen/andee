@@ -1134,4 +1134,10 @@
     <string name="redbook_invalid_setup_address">请输入有效的 6 位配对码或账号 Key。</string>
     <string name="redbook_production_server">生产服务器</string>
     <string name="redbook_development_server">开发服务器（192.168.31.90）</string>
+    <string name="redbook_pairing_code">6 位配对码（重新绑定）</string>
+    <string name="redbook_config_loaded">已加载模型配置，保存后生效</string>
+    <string name="redbook_binding">正在重新绑定…</string>
+    <string name="redbook_bind">绑定</string>
+    <string name="redbook_bind_failed">绑定失败。请确认服务器选对了，配对码未过期且未被使用，再试一次。</string>
+    <string name="redbook_refresh_failed">已绑定，但模型配置加载失败。再点「绑定」重试，无需重新输入配对码。</string>
 </resources>

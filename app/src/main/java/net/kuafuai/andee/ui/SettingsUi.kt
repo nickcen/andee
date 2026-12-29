@@ -208,6 +208,8 @@ class SettingsUi(
         closing?.let { runCatching { wm.removeView(it) }; OwnCard.hidden() }
         closing = null
         if (root != null) return
+        loadedRedbookSetup = null
+        pendingRedbookBinding = null
 
         saved = VoiceConfig.current(context)
         english = saved["lang"] == VoiceConfig.LANG_EN
@@ -366,37 +368,36 @@ class SettingsUi(
             setPadding(dp(24), dp(4), dp(24), dp(24))
         }
 
-        // Split in two, and the split is the whole of item 5 of the review: the
-        // card used to be eleven sections in one flat column, in which the
-        // question "what can I actually set here" took a full scroll to answer
-        // because the answer was interleaved with endpoints and a factory-reset
-        // button. 常用 is what a person opens settings for; 高级 is everything
-        // that answers a question they have not asked yet.
-        //
-        // Order inside 常用 is by how early the errand comes up, not
-        // alphabetically: who does the thinking, then how it hears you, then
-        // what it is allowed to keep, then what it may interrupt you for, then
-        // the credentials it can spend. 大脑 stays first because it is the one
-        // setting that changes what the rest of the card means.
-        brainSection(form)
-        // 外观 is the only appearance setting left up here: 形象与表情 moved into 高级,
-        // so the "these two are the same kind of setting" argument went with it. What is
-        // left in 常用 is what a person opens settings to change.
-        // The same order as the Mac's settings page. 形象与表情, 装备 and 保险箱 are opened from here on both bodies;
-        // 小本本 and 朋友 have their own keys on the top bar (and the Mac's sidebar), so this card only holds
-        // the notebook's review settings and no door to the friends list.
-        themeSection(form)
-        expressionsSection(form)
         val redbook = group(form, lctx.getString(R.string.redbook_settings))
         val savedEndpoint = saved["redbook_endpoint"].orEmpty()
         val server = RedbookServerPicker(context, lctx, savedEndpoint) {
-            fields["redbook_key"]?.setText("")
+            fields["redbook_pairing_code"]?.setText("")
+            showRedbookStatus(null)
         }
         rowLabel(redbook, lctx.getString(R.string.redbook_server_address))
         redbook.addView(server, rowParams(dp(5)))
         picks["redbook_endpoint"] = { server.endpoint }
-        field(redbook, "redbook_key", lctx.getString(R.string.redbook_key), secret = true)
-        if (savedEndpoint != server.endpoint) fields["redbook_key"]?.setText("")
+        field(redbook, "redbook_pairing_code", lctx.getString(R.string.redbook_pairing_code), numeric = true)
+        fields["redbook_pairing_code"]?.filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+        val bind = button(lctx.getString(R.string.redbook_bind), filled = true) {
+            val codeField = fields["redbook_pairing_code"] ?: return@button
+            val endpoint = picks["redbook_endpoint"]?.invoke()
+            if (codeField.text.isNullOrBlank() && pendingRedbookBinding?.first != endpoint) {
+                showRedbookStatus(R.string.redbook_pairing_code, error = true)
+            } else {
+                loadRedbookSetup(saveAfter = false)
+            }
+        }
+        redbookBindButton = bind
+        redbook.addView(bind, rowParams(dp(8)))
+        redbookStatus = TextView(context).apply {
+            textSize = Glass.Type.CAPTION
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }.also { redbook.addView(it, rowParams(dp(8))) }
+        brainSection(form)
+        themeSection(form)
+        expressionsSection(form)
         notebookSection(form)
         gearSection(form)
         notifySection(form)
@@ -599,26 +600,6 @@ class SettingsUi(
      * (`BodyCoreService.startBrain` builds one brain or the other), so the
      * picker folds away the half that is not in play.
      */
-    /**
-     * The backend section. Three tabs — 本机 / CodeFlying / 云端 — only one is
-     * ever in play, and the picker folds away the two that are not.
-     *
-     * Visibility rules:
-     *  * **CodeFlying** is only in the picker when the build enables it with a
-     *    non-empty domain (the build's CODEFLYING_DOMAIN). The tab
-     *    itself has no editable rows — endpoints and credential are compiled
-     *    in — just a note describing what the hosted backend offers.
-     *  * **云端** is only in the picker when the user has turned the "显示
-     *    云端选项" toggle on (`show_hub`, saved eagerly so the picker rebuilds
-     *    at once). It is off by default: a device nobody has configured for a
-     *    hub is better off not seeing an option it has nothing to fill in.
-     *
-     * Voice (`asr_endpoint` / `tts_endpoint` / `api_key` and the resource IDs)
-     * used to live inside 高级 → 火山. It now lives inside the **本机** tab,
-     * because voice runs on this device whichever backend answers, but a
-     * CodeFlying device never touches these fields and a 云端 device cares
-     * about hub plumbing instead.
-     */
     private fun brainSection(form: LinearLayout) {
         val panel = group(
             form,
@@ -626,31 +607,16 @@ class SettingsUi(
             lctx.getString(R.string.settings_brain_panel_note),
         )
 
-        // Tab picker. 本机 and CodeFlying are always visible — CodeFlying stays
-        // in the row even when the build didn't configure it, so the user is
-        // told what it is and how to turn it on. 云端 is still gated on the
-        // user's own show_hub toggle: it is the only tab that is pure extra
-        // configuration surface, so nobody who hasn't asked for it needs to
-        // see it. If the user picks CodeFlying without a configured build,
-        // [VoiceConfig.brainMode] silently falls back to local at runtime —
-        // the saved value sticks, so the picker rebuilds correctly, and
-        // installing a configured build later flips the behaviour on without
-        // the user having to re-pick.
-        // CodeFlying leads: it is the default tab on a fresh install, and the
-        // leftmost cell is the fallback (see [segmented]).
-        val options = buildList {
-            add(VoiceConfig.BRAIN_CODEFLYING to lctx.getString(R.string.settings_brain_codeflying))
-            add(VoiceConfig.BRAIN_LOCAL to lctx.getString(R.string.settings_brain_local))
-            if (VoiceConfig.showHub(context)) {
-                add(VoiceConfig.BRAIN_HUB to lctx.getString(R.string.settings_brain_cloud))
-            }
-        }
         var applyMode: ((String, Boolean) -> Unit)? = null
-        // Filled in by the picker itself: the "no key?" line below has to move the
-        // tab the same way a tap on the cell would, or the card would keep showing
-        // 本机 while saving CodeFlying.
-        var pickBrain: (String) -> Unit = {}
-        val mode = segmented(panel, "brain", options, setterRef = { pickBrain = it }) { applyMode?.invoke(it, true) }
+        val mode = if (VoiceConfig.showHub(context)) {
+            segmented(panel, "brain", listOf(
+                VoiceConfig.BRAIN_LOCAL to lctx.getString(R.string.settings_brain_local),
+                VoiceConfig.BRAIN_HUB to lctx.getString(R.string.settings_brain_cloud),
+            )) { applyMode?.invoke(it, true) }
+        } else {
+            picks["brain"] = { VoiceConfig.BRAIN_LOCAL }
+            VoiceConfig.BRAIN_LOCAL
+        }
 
         // ---- 云端 tab ----
         val hubBlock = block(panel)
@@ -668,31 +634,6 @@ class SettingsUi(
         )
         note(hubBlock, lctx.getString(R.string.settings_brain_cloud_note))
 
-        // ---- CodeFlying tab ----
-        // No "connected or not": the tab is the default, and the one thing it has
-        // to say is how to get a key while there is none. With a key it says what
-        // the backend is.
-        val cfBlock = block(panel)
-        val cfKeyed = VoiceConfig.codeFlyingKey(context).isNotEmpty()
-        // Same words and same link whether or not a key is set: the tab does not
-        // describe the state, the key box below does.
-        note(cfBlock, lctx.getString(R.string.settings_brain_codeflying_note))
-        note(cfBlock, lctx.getString(R.string.settings_codeflying_get_key))
-        linkNote(cfBlock, lctx.getString(R.string.settings_codeflying_open_site)) {
-            onOpenLink(lctx.getString(R.string.codeflying_url))
-        }
-        // Shows the key in effect (typed, else the build's); editing it overrides.
-        // The server address is the build's and has no row. The key row is always
-        // here: it is where a person who just got a key from the link above puts it.
-        field(
-            cfBlock,
-            "codeflying_key",
-            lctx.getString(R.string.settings_codeflying_key),
-            hint = "kft_…",
-            secret = true,
-            copyValue = { VoiceConfig.codeFlyingKey(context) },
-        )
-
         // ---- 本机 tab: LLM + 火山 voice rows ----
         val localBlock = block(panel)
         // The hint *is* the value a blank row resolves to, so the hint and the
@@ -707,14 +648,6 @@ class SettingsUi(
             hint = "sk-…",
             secret = true,
         )
-        // Directly under the row that asks for it: whoever has no key is
-        // reading this row, not the picker at the top of the card. Tapping
-        // moves the tab under their finger rather than sending them up to
-        // find which cell that was — and it only moves the pick; 保存 still
-        // commits it, like every other row.
-        linkNote(localBlock, lctx.getString(R.string.settings_no_key_use_codeflying)) {
-            pickBrain(VoiceConfig.BRAIN_CODEFLYING)
-        }
         field(
             localBlock,
             "llm_model",
@@ -773,7 +706,6 @@ class SettingsUi(
         // a project, a location and two model names.
         applyMode = { m, animate ->
             Glass.setVisible(hubBlock, m == VoiceConfig.BRAIN_HUB, animate)
-            Glass.setVisible(cfBlock, m == VoiceConfig.BRAIN_CODEFLYING, animate)
             Glass.setVisible(localBlock, m == VoiceConfig.BRAIN_LOCAL, animate)
             Glass.setVisible(thinkingBlock, m != VoiceConfig.BRAIN_HUB, animate)
         }
@@ -1748,47 +1680,115 @@ class SettingsUi(
         return out
     }
 
+    private var redbookBindButton: TextView? = null
+    private var redbookStatus: TextView? = null
+
+    private fun showRedbookStatus(@StringRes message: Int?, error: Boolean = false) {
+        redbookStatus?.apply {
+            visibility = if (message == null) View.GONE else View.VISIBLE
+            text = message?.let { lctx.getString(it) }.orEmpty()
+            setTextColor(Color.parseColor(if (error) Glass.DANGER else Glass.SECONDARY))
+        }
+    }
+
     private var pairingField: EditText? = null
+    private var pendingRedbookBinding: Pair<String, String>? = null
+    private var loadedRedbookSetup: Pair<String, RedbookTaskClient.Setup>? = null
+
+    private fun redbookKey(endpoint: String): String {
+        pendingRedbookBinding?.let { (server, key) -> if (server == endpoint) return key }
+        loadedRedbookSetup?.let { (server, setup) -> if (server == endpoint) return setup.key }
+        val persisted = VoiceConfig.current(context)
+        return if (persisted["redbook_endpoint"] == endpoint) persisted["redbook_key"].orEmpty() else ""
+    }
 
     private fun saveAndHide() {
-        val keyField = fields["redbook_key"]
-        val readEndpoint = picks["redbook_endpoint"]
-        if (keyField != null && pairingField === keyField) return
-        val code = keyField?.text?.toString()?.trim().orEmpty()
-        if (keyField == null || readEndpoint == null || !RedbookTaskClient.isPairingCode(code)) {
-            saveSettings()
+        val codeField = fields["redbook_pairing_code"]
+        if (pairingField != null && pairingField === codeField) return
+        if (!codeField?.text.isNullOrBlank() || pendingRedbookBinding?.first == picks["redbook_endpoint"]?.invoke() &&
+            pendingRedbookBinding != null
+        ) loadRedbookSetup(saveAfter = true)
+        else saveSettings()
+    }
+
+    private fun loadRedbookSetup(saveAfter: Boolean) {
+        val codeField = fields["redbook_pairing_code"] ?: return
+        if (pairingField === codeField) return
+        val code = codeField.text.toString().trim()
+        val endpoint = picks["redbook_endpoint"]?.invoke() ?: return
+        val key = redbookKey(endpoint)
+        if (code.isNotEmpty() && !RedbookTaskClient.isPairingCode(code)) {
+            showRedbookStatus(R.string.redbook_pairing_code, error = true)
             return
         }
-        val endpoint = readEndpoint()
 
-        pairingField = keyField
-        Toast.makeText(lctx, R.string.redbook_loading_config, Toast.LENGTH_SHORT).show()
-        RedbookTaskClient.loadSetup(endpoint, code, Handler(Looper.getMainLooper())) { setup ->
-            if (pairingField !== keyField) return@loadSetup
-            pairingField = null
-            if (!keyField.isAttachedToWindow || fields["redbook_key"] !== keyField ||
-                keyField.text.toString().trim() != code || picks["redbook_endpoint"]?.invoke() != endpoint
-            ) return@loadSetup
-            if (setup == null) {
-                Toast.makeText(lctx, R.string.redbook_load_failed, Toast.LENGTH_LONG).show()
-                return@loadSetup
+        if (code.isEmpty() && !RedbookTaskClient.isPairingCode(key) &&
+            !RedbookTaskClient.validCredentials(endpoint, key)
+        ) {
+            showRedbookStatus(R.string.redbook_load_failed, error = true)
+            return
+        }
+
+        pairingField = codeField
+        codeField.isEnabled = false
+        val bindButton = redbookBindButton
+        bindButton?.isEnabled = false
+        val handler = Handler(Looper.getMainLooper())
+        fun current() = pairingField === codeField && codeField.isAttachedToWindow &&
+            fields["redbook_pairing_code"] === codeField && picks["redbook_endpoint"]?.invoke() == endpoint
+        fun finishRequest() {
+            if (pairingField === codeField) pairingField = null
+            codeField.isEnabled = true
+            bindButton?.isEnabled = true
+        }
+        fun loadModel(accountKey: String) {
+            showRedbookStatus(R.string.redbook_loading_config)
+            RedbookTaskClient.loadSetup(endpoint, accountKey, handler) { setup ->
+                val active = current()
+                finishRequest()
+                if (!active) return@loadSetup
+                if (setup == null) {
+                    showRedbookStatus(R.string.redbook_refresh_failed, error = true)
+                    return@loadSetup
+                }
+                pendingRedbookBinding = null
+                loadedRedbookSetup = endpoint to setup
+                if (saveAfter) saveSettings()
+                else showRedbookStatus(R.string.redbook_config_loaded)
             }
-            RedbookTaskClient.cacheModel(context, endpoint, setup.key, setup.model)
-            keyField.setText(setup.key)
-            saveSettings()
+        }
+        if (code.isEmpty()) {
+            loadModel(key)
+        } else {
+            showRedbookStatus(R.string.redbook_binding)
+            RedbookTaskClient.loadSetup(endpoint, code, handler) { binding ->
+                if (!current()) {
+                    finishRequest()
+                    return@loadSetup
+                }
+                if (binding == null) {
+                    finishRequest()
+                    showRedbookStatus(R.string.redbook_bind_failed, error = true)
+                    return@loadSetup
+                }
+                pendingRedbookBinding = endpoint to binding.key
+                codeField.setText("")
+                loadModel(binding.key)
+            }
         }
     }
 
     private fun saveSettings() {
         val updates = mutableMapOf<String, String>()
         for ((k, et) in fields) {
+            if (k == "redbook_pairing_code") continue
             val v = et.text?.toString()?.trim().orEmpty()
             // Overridable keys go in even when blank: blank is how the user
             // says "go back to the compiled default", and VoiceConfig.save()
             // deletes the pref when it sees one. Non-overridable keys only go
             // in when non-empty, so an untouched field doesn't wipe a saved
             // value.
-            if (v.isNotEmpty() || k == "redbook_key" || k in VoiceConfig.OVERRIDE_KEYS) {
+            if (v.isNotEmpty() || k in VoiceConfig.OVERRIDE_KEYS) {
                 updates[k] = v
             }
         }
@@ -1796,6 +1796,12 @@ class SettingsUi(
         // what lets a setting actually be turned back off — VoiceConfig.save()
         // drops blank values, so a text field never could.
         for ((k, read) in picks) updates[k] = read()
+        updates["redbook_endpoint"]?.let { updates["redbook_key"] = redbookKey(it) }
+        loadedRedbookSetup?.let { (endpoint, setup) ->
+            if (updates["redbook_endpoint"] == endpoint && updates["redbook_key"] == setup.key) {
+                RedbookTaskClient.cacheModel(context, endpoint, setup.key, setup.model)
+            }
+        }
         if (updates.isNotEmpty()) VoiceConfig.save(context, updates)
         notifyRuleField?.let { net.kuafuai.andee.config.Notebook.notifyRule(context).set(it.text?.toString().orEmpty()) }
         hide()

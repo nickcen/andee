@@ -2977,7 +2977,13 @@ class BodyCoreService : Service() {
         val settings = net.kuafuai.andee.config.VoiceConfig.current(this)
         val endpoint = settings["redbook_endpoint"].orEmpty()
         val key = settings["redbook_key"].orEmpty()
-        if (endpoint == redbookEndpoint && key == redbookKey) return
+        if (endpoint == redbookEndpoint && key == redbookKey) {
+            net.kuafuai.andee.net.RedbookTaskClient.cachedModel(this, endpoint, key)?.let {
+                pendingRedbookModel = it
+                applyRedbookModel()
+            }
+            return
+        }
         redbookClient?.close()
         redbookClient = null
         pendingRedbookModel = null

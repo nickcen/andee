@@ -1053,4 +1053,10 @@
     <string name="redbook_invalid_setup_address">Enter a valid 6-digit pairing code or account key.</string>
     <string name="redbook_production_server">Production server</string>
     <string name="redbook_development_server">Development server (192.168.31.90)</string>
+    <string name="redbook_pairing_code">6-digit code (rebind)</string>
+    <string name="redbook_config_loaded">Model configuration loaded. Save to apply.</string>
+    <string name="redbook_binding">Rebinding…</string>
+    <string name="redbook_bind">Bind</string>
+    <string name="redbook_bind_failed">Binding failed. Check the selected server and try a fresh pairing code.</string>
+    <string name="redbook_refresh_failed">Bound, but model configuration could not be loaded. Tap Bind again to retry without re-entering the code.</string>
 </resources>

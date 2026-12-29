@@ -335,41 +335,10 @@ object VoiceConfig {
         /** Moved to the shared module; see [net.kuafuai.andee.config.BrainConfig]. */
         // Nested name kept so existing callers and the settings card read unchanged.
 
-        /**
-         * The brain mode in effect, with CodeFlying availability already
-         * reconciled. Reads the saved `brain` pref; falls back to CodeFlying
-         * if the build enables it and otherwise to local. Unknown saved values
-         * fail closed to local — same rule as [groundingEnabled].
-         */
+        /** Local by default; only an explicitly selected Hub overrides it. */
         fun brainMode(context: Context): String {
             val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            return resolveBrainMode(context, p.getString("brain", ""))
-        }
-
-        /**
-         * [raw] — a saved value, or one the user has just picked and **not yet
-         * saved** — put through the rule above.
-         *
-         * Split out because the settings card has to ask about the second
-         * kind. The brain picker does not write on tap, so when the user
-         * selects 本机 out of CodeFlying the card is holding a value no pref
-         * reflects yet, and asking [brainMode] there answers about the mode
-         * being left — which is how the voice block came to stay hidden until
-         * 保存 rebuilt the card.
-         *
-         * **One rule, one place.** A second copy of "is CodeFlying really in
-         * play" is how a build that does not enable it ends up hiding the very
-         * voice settings it is reading from.
-         */
-        fun resolveBrainMode(context: Context, raw: String?): String {
-            val saved = raw?.trim()?.lowercase().orEmpty()
-            return when (saved) {
-                BRAIN_HUB -> BRAIN_HUB
-                BRAIN_LOCAL -> BRAIN_LOCAL
-                BRAIN_CODEFLYING -> BRAIN_CODEFLYING
-                "" -> BRAIN_CODEFLYING
-                else -> BRAIN_LOCAL
-            }
+            return if (p.getString("brain", "")?.trim()?.lowercase() == BRAIN_HUB) BRAIN_HUB else BRAIN_LOCAL
         }
 
         fun brainConfig(context: Context): BrainConfig {
@@ -699,7 +668,7 @@ object VoiceConfig {
                 // What the card selects: nothing saved is CodeFlying (the default tab for a
                 // new install), whether or not this build can run it — the tab then says so.
                 // Not bc.mode, which has CodeFlying already resolved away to local.
-                "brain" to p.getString("brain", "").orEmpty().trim().lowercase().ifEmpty { BRAIN_CODEFLYING },
+                "brain" to brainMode(context),
                 "show_hub" to if (showHub(context)) "on" else "off",
                 // llm_api_key / llm_base_url / llm_model are the 本机 tab's rows —
                 // the user's own credentials and the endpoint they point at.
