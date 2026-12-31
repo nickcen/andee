@@ -597,6 +597,10 @@
     <string name="tracepage_tokens">%1$s tokens in</string>
     <string name="tracepage_calls">%1$d tool calls</string>
     <string name="tracepage_no_calls">no tools</string>
+    <string name="tracepage_redbook_task">Redbook task #%1$d · Long-press for diagnostics</string>
+    <string name="tracepage_model_call">Model call · Step %1$d · Attempt %2$d</string>
+    <string name="tracepage_model_request">Request parameters</string>
+    <string name="tracepage_model_response">Response body</string>
     <string name="tracepage_said">Said</string>
     <string name="tracepage_thought">Thought</string>
     <!-- The end event is only written on an ABNORMAL finish: a throw, the

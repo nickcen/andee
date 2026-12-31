@@ -3035,7 +3035,12 @@ class BodyCoreService : Service() {
                         acceptBrainOutput = true
                         dispatcher.beginTask()
                         redbookTurn = true
-                        brain.submitServerTask(prompt, taskId, maxSteps, publish, commentReply) { status, answer, errorCode ->
+                        brain.submitServerTask(prompt, taskId, maxSteps, publish, commentReply, onTrace = { turn ->
+                            net.kuafuai.andee.ui.ChatHistory.addAssistant(
+                                net.kuafuai.andee.i18n.AppLocale.wrap(this).getString(R.string.tracepage_redbook_task, taskId),
+                                turn,
+                            )
+                        }) { status, answer, errorCode ->
                             ui.post {
                                 redbookTurn = false
                                 dispatcher.endTask()

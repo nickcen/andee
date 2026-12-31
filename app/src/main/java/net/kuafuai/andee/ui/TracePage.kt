@@ -46,6 +46,7 @@ object TracePage {
 
     private const val TAG = "Body"
     private const val FILE = "brain_trace.jsonl"
+    private const val MODEL_FILE = "model_http_trace.jsonl"
 
     /** Where built pages are staged: the same directory the model's pages use. */
     private fun dir(context: Context) = File(context.filesDir, "pages").apply { mkdirs() }
@@ -92,18 +93,21 @@ object TracePage {
         val out = ArrayList<JSONObject>()
         // `.1` first: it holds the older records, so appending in this order
         // gives one chronological list across the rotation boundary.
-        for (name in listOf("$FILE.1", FILE)) {
+        for (name in listOf("$FILE.1", FILE, "$MODEL_FILE.1", MODEL_FILE)) {
             val f = File(context.filesDir, name)
             if (!f.exists()) continue
             runCatching {
                 f.forEachLine { line ->
                     if (line.isBlank()) return@forEachLine
                     val o = runCatching { JSONObject(line) }.getOrNull() ?: return@forEachLine
-                    if (o.optString("turn") == turn) out.add(o)
+                    if (o.optString("turn") == turn) {
+                        if (name.startsWith(MODEL_FILE)) o.put("ev", "model_http")
+                        out.add(o)
+                    }
                 }
             }.onFailure { Log.w(TAG, "trace page: read $name: ${it.message}") }
         }
-        return out
+        return out.sortedBy { it.optLong("ts") }
     }
 
     /** The whole document. */
@@ -188,6 +192,17 @@ $body
                     para(lctx.getString(R.string.tracepage_thought), "thought", r.optString("reasoning")),
             )
 
+            "model_http" -> card(
+                "model",
+                kind(lctx.getString(R.string.tracepage_model_call, r.optInt("step"), r.optInt("attempt"))),
+                para(null, "name", listOfNotNull(
+                    if (r.isNull("http_status")) null else "HTTP ${r.optInt("http_status")}",
+                    if (r.isNull("error")) null else r.optString("error"),
+                ).joinToString(" · ")) +
+                    modelBody(lctx.getString(R.string.tracepage_model_request), r, "request") +
+                    modelBody(lctx.getString(R.string.tracepage_model_response), r, "response"),
+            )
+
             "tool" -> card(
                 "tool",
                 "<p class=\"name\">${esc(r.optString("name"))}" +
@@ -252,6 +267,13 @@ $body
         $head
 $inner
       </div>"""
+
+    private fun modelBody(label: String, row: JSONObject, field: String): String {
+        if (row.isNull(field)) return ""
+        val raw = row.optString(field)
+        val formatted = runCatching { JSONObject(raw).toString(2) }.getOrDefault(raw)
+        return "<details><summary>${esc(label)}</summary>${pre(formatted)}</details>"
+    }
 
     private fun kind(text: String) = "<p class=\"kind\"><b>${esc(text)}</b></p>"
 

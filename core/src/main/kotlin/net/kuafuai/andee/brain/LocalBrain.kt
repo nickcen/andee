@@ -457,13 +457,17 @@ class LocalBrain(
         maxSteps: Int?,
         publish: Boolean = false,
         commentReply: Boolean = false,
+        onTrace: ((String) -> Unit)? = null,
         completed: (String, String?, String?) -> Unit,
     ) {
         if (text.isBlank() || cfg.apiKey.isEmpty()) {
             completed("FAILED", null, "INVALID_TASK_CONFIGURATION")
             return
         }
-        launch(text, TurnKind.USER, allowQuiet = false, onServerResult = completed, serverTaskId = taskId, stepBudget = maxSteps, publish = publish, commentReply = commentReply)
+        launch(text, TurnKind.USER, allowQuiet = false, onServerResult = { status, result, error, turn ->
+            completed(status, result, error)
+            turn?.let { onTrace?.invoke(it) }
+        }, serverTaskId = taskId, stepBudget = maxSteps, publish = publish, commentReply = commentReply)
     }
 
     /**
@@ -678,7 +682,7 @@ class LocalBrain(
         source: Source? = null,
         untrusted: Boolean = false,
         allowQuiet: Boolean = true,
-        onServerResult: ((String, String?, String?) -> Unit)? = null,
+        onServerResult: ((String, String?, String?, String?) -> Unit)? = null,
         serverTaskId: Long? = null,
         stepBudget: Int? = null,
         publish: Boolean = false,
@@ -776,6 +780,7 @@ class LocalBrain(
                 // early return writes a scrollback row without ever reaching
                 // here, which is exactly why this clears rather than being
                 // consumed on read — see [BrainTrace.current].
+                val traceTurn = BrainTrace.currentTurn()
                 BrainTrace.clearTurn()
                 // Whoever is waiting on this turn's answer hears exactly once, cut off or not. Only an
                 // answer of the turn that is still current counts: a turn the user talked over here has
@@ -823,7 +828,7 @@ class LocalBrain(
                         "UNKNOWN" -> "DEVICE_RESULT_UNKNOWN"
                         else -> null
                     }
-                    runCatching { callback(status, receipt?.optString("result") ?: answer, errorCode) }.onFailure { host.logWarn(TAG, "task callback failed", it) }
+                    runCatching { callback(status, receipt?.optString("result") ?: answer, errorCode, traceTurn) }.onFailure { host.logWarn(TAG, "task callback failed", it) }
                 }
                 dropUnfinishedHarvest(kind)
                 // A harvest the user talked over did not try and fail: it gave way. Measured on the phone (2026-11-11): a user

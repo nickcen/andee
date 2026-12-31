@@ -580,6 +580,10 @@
     <string name="tracepage_tokens">上下文 %1$s token</string>
     <string name="tracepage_calls">%1$d 个工具调用</string>
     <string name="tracepage_no_calls">没有调用工具</string>
+    <string name="tracepage_redbook_task">Redbook 任务 #%1$d · 长按查看诊断</string>
+    <string name="tracepage_model_call">模型调用 · 步骤 %1$d · 第 %2$d 次请求</string>
+    <string name="tracepage_model_request">请求参数</string>
+    <string name="tracepage_model_response">响应内容</string>
     <string name="tracepage_said">说</string>
     <string name="tracepage_thought">想</string>
     <!-- end 事件只在**非正常收尾**时才写：抛异常、复读保护、超步数。
