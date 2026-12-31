@@ -1063,4 +1063,17 @@
     <string name="redbook_bind">Bind</string>
     <string name="redbook_bind_failed">Binding failed. Check the selected server and try a fresh pairing code.</string>
     <string name="redbook_refresh_failed">Bound, but model configuration could not be loaded. Tap Bind again to retry without re-entering the code.</string>
+    <!-- The bar's link key (RED-34): the client↔Redbook-server connection. -->
+    <string name="link_state_online">Connected</string>
+    <string name="link_state_connecting">Connecting</string>
+    <string name="link_state_retrying">Disconnected, reconnecting</string>
+    <string name="link_state_offline">Disconnected</string>
+    <string name="link_state_off">No server configured</string>
+    <string name="link_action_reconnect">tap to reconnect</string>
+    <string name="link_action_detail">tap for details</string>
+    <string name="link_action_setup">tap to see how to bind</string>
+    <string name="link_desc">Server link: %1$s, %2$s</string>
+    <string name="link_reconnect_started">Reconnecting to the server…</string>
+    <string name="link_connected_detail">Connected · %1$s</string>
+    <string name="link_not_configured">No Redbook server bound yet. Bind one in Settings › Redbook tasks.</string>
 </resources>

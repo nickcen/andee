@@ -336,6 +336,23 @@ class BodyCoreService : Service() {
 
             override fun onTasksClick() = openTasksCard()
 
+            /** The link key: reconnect when down, name the server when up, point at settings when unbound. */
+            override fun onLinkClick() {
+                val client = redbookClient
+                if (client == null) {
+                    net.kuafuai.andee.ui.CardUi.alert(AppLocale.str(this@BodyCoreService, R.string.link_not_configured)) {}
+                    return
+                }
+                if (redbookLink == net.kuafuai.andee.net.RedbookTaskClient.Link.ONLINE) {
+                    net.kuafuai.andee.ui.CardUi.alert(
+                        AppLocale.str(this@BodyCoreService, R.string.link_connected_detail, redbookServerLabel()),
+                    ) {}
+                } else {
+                    client.reconnectNow()
+                    net.kuafuai.andee.ui.CardUi.alert(AppLocale.str(this@BodyCoreService, R.string.link_reconnect_started)) {}
+                }
+            }
+
             override fun onWorkerFiles(worker: String, title: String) = openWorkerFiles(worker, title)
 
             override fun onOpenTask(taskId: String) = openTasksCard(taskId)
@@ -2966,6 +2983,7 @@ class BodyCoreService : Service() {
 
     @Volatile private var redbookTurn = false
     private var redbookClient: net.kuafuai.andee.net.RedbookTaskClient? = null
+    @Volatile private var redbookLink = net.kuafuai.andee.net.RedbookTaskClient.Link.OFF
     private var redbookEndpoint = ""
     private var redbookKey = ""
     private var redbookModel: net.kuafuai.andee.config.BrainConfig? = null
@@ -2982,6 +3000,7 @@ class BodyCoreService : Service() {
                 pendingRedbookModel = it
                 applyRedbookModel()
             }
+            pushLinkState()
             return
         }
         redbookClient?.close()
@@ -2994,8 +3013,14 @@ class BodyCoreService : Service() {
             stopBrain()
             startBrain(announce = false)
         }
-        if (key.isBlank()) return
+        if (key.isBlank()) {
+            redbookLink = net.kuafuai.andee.net.RedbookTaskClient.Link.OFF
+            pushLinkState()
+            return
+        }
         if (!net.kuafuai.andee.net.RedbookTaskClient.validCredentials(endpoint, key)) {
+            redbookLink = net.kuafuai.andee.net.RedbookTaskClient.Link.OFF
+            pushLinkState()
             net.kuafuai.andee.ui.CardUi.error(AppLocale.str(this, R.string.redbook_invalid_connection))
             return
         }
@@ -3050,7 +3075,23 @@ class BodyCoreService : Service() {
                     }
                 }
             },
+            onLink = { l ->
+                redbookLink = l
+                pushLinkState()
+            },
         ).also { it.connect() }
+    }
+
+    private fun pushLinkState() {
+        if (::window.isInitialized) window.setLinkState(redbookLink)
+    }
+
+    private fun redbookServerLabel(): String = when (redbookEndpoint) {
+        net.kuafuai.andee.net.RedbookTaskClient.PRODUCTION_ENDPOINT ->
+            AppLocale.str(this, R.string.redbook_production_server)
+        net.kuafuai.andee.net.RedbookTaskClient.DEVELOPMENT_ENDPOINT ->
+            AppLocale.str(this, R.string.redbook_development_server)
+        else -> runCatching { java.net.URI(redbookEndpoint).host }.getOrNull() ?: redbookEndpoint
     }
 
     private fun applyRedbookModel() {

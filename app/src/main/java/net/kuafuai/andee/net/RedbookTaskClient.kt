@@ -28,7 +28,18 @@ internal class RedbookTaskClient(
     private val onModel: (BrainConfig) -> Unit,
     private val acceptBlocker: () -> String?,
     private val execute: (Long, String, Int?, Boolean, Boolean, (String, String?, String?) -> Unit) -> Unit,
+    private val onLink: (Link) -> Unit = {},
 ) {
+    /** The client↔server link, as the card's link key reads it. Main thread only. */
+    enum class Link { OFF, CONNECTING, ONLINE, RETRYING, OFFLINE }
+
+    var link: Link = Link.OFF
+        private set
+
+    private fun setLink(l: Link) {
+        link = l
+        ui.post { onLink(l) }
+    }
     private val request = Request.Builder().url(endpoint).header("Authorization", "Bearer $key").apply {
         if (Build.VERSION.SDK_INT >= 29) header("X-Andee-Publish", "2")
     }.build()
@@ -60,9 +71,11 @@ internal class RedbookTaskClient(
     fun connect() {
         if (closed || socket != null) return
         debugLog("Connecting to ${request.url.host}:${request.url.port}${request.url.encodedPath}, publishSupported=${Build.VERSION.SDK_INT >= 29}")
+        setLink(Link.CONNECTING)
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 debugLog("WebSocket opened, HTTP ${response.code}")
+                ui.post { if (socket === webSocket) setLink(Link.ONLINE) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -96,7 +109,27 @@ internal class RedbookTaskClient(
         socket = null
         ui.removeCallbacks(reconnect)
         ui.removeCallbacks(retryOffer)
+        setLink(Link.OFF)
         http.dispatcher.executorService.shutdown()
+    }
+
+    /**
+     * The link key's tap: reconnect now instead of waiting out the backoff.
+     * Also the way back from [Link.OFFLINE], where no retry was ever scheduled
+     * (the server rejected the credential) — the user may have fixed it.
+     */
+    fun reconnectNow() {
+        if (closed) return
+        ui.removeCallbacks(reconnect)
+        ui.removeCallbacks(retryOffer)
+        retryDelay = 1_000L
+        val old = socket
+        socket = null
+        modelReady = false
+        offered = null
+        accepted = false
+        old?.cancel()
+        connect()
     }
 
     private fun disconnected(webSocket: WebSocket, retry: Boolean) {
@@ -106,6 +139,7 @@ internal class RedbookTaskClient(
         offered = null
         accepted = false
         ui.removeCallbacks(retryOffer)
+        setLink(if (retry) Link.RETRYING else Link.OFFLINE)
         if (!closed && retry) {
             ui.postDelayed(reconnect, retryDelay)
             retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
