@@ -1144,4 +1144,17 @@
     <string name="redbook_bind">绑定</string>
     <string name="redbook_bind_failed">绑定失败。请确认服务器选对了，配对码未过期且未被使用，再试一次。</string>
     <string name="redbook_refresh_failed">已绑定，但模型配置加载失败。再点「绑定」重试，无需重新输入配对码。</string>
+    <!-- 顶栏链接状态键（RED-34）：客户端与 Redbook 服务器的连接状态。 -->
+    <string name="link_state_online">已连接</string>
+    <string name="link_state_connecting">连接中</string>
+    <string name="link_state_retrying">已断开，自动重连中</string>
+    <string name="link_state_offline">已断开</string>
+    <string name="link_state_off">未配置服务器</string>
+    <string name="link_action_reconnect">点按重连</string>
+    <string name="link_action_detail">点按查看详情</string>
+    <string name="link_action_setup">点按查看绑定方式</string>
+    <string name="link_desc">服务器连接：%1$s，%2$s</string>
+    <string name="link_reconnect_started">正在重新连接服务器…</string>
+    <string name="link_connected_detail">已连接 · %1$s</string>
+    <string name="link_not_configured">尚未绑定 Redbook 服务器。请在 设置 › Redbook 任务 中完成绑定。</string>
 </resources>

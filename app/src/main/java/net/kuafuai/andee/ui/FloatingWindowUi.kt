@@ -205,6 +205,9 @@ class FloatingWindowUi(
         /** The 情景 key — the scenes it has learned. See [ScenesUi]. */
         fun onScenesClick()
 
+        /** The link key — server connection status; tap reconnects when the link is down. */
+        fun onLinkClick() {}
+
         /** ✕ on the scene chip — leave the scene the assistant is in. */
         fun onSceneExitClick()
 
@@ -635,6 +638,88 @@ class FloatingWindowUi(
         notebookDot = dot
         refreshNotebookDot()
         return box
+    }
+
+    /** The link key's glyph and last reported state. Null until the bar is built. */
+    private var linkIcon: ImageView? = null
+    private var linkNow = net.kuafuai.andee.net.RedbookTaskClient.Link.OFF
+
+    /** The client↔server link changed. Any thread. */
+    internal fun setLinkState(s: net.kuafuai.andee.net.RedbookTaskClient.Link) {
+        ui.post {
+            linkNow = s
+            paintLinkKey()
+        }
+    }
+
+    /**
+     * The link key reads as its state: green online, amber while connecting or
+     * waiting out a retry (breathing, like the 在办 run dot), red when the link
+     * is down with no retry scheduled, grey when no server is bound. The tint
+     * is reapplied after [applyPaletteToChrome], which resets every bar glyph
+     * to the photo ink.
+     */
+    private fun paintLinkKey() {
+        val icon = linkIcon ?: return
+        val s = linkNow
+        val color = when (s) {
+            net.kuafuai.andee.net.RedbookTaskClient.Link.ONLINE -> Glass.OK
+            net.kuafuai.andee.net.RedbookTaskClient.Link.CONNECTING,
+            net.kuafuai.andee.net.RedbookTaskClient.Link.RETRYING -> Glass.WARN
+            net.kuafuai.andee.net.RedbookTaskClient.Link.OFFLINE -> Glass.DANGER
+            net.kuafuai.andee.net.RedbookTaskClient.Link.OFF -> Glass.MUTED
+        }
+        icon.setColorFilter(Color.parseColor(color))
+        val state = AppLocale.str(
+            context,
+            when (s) {
+                net.kuafuai.andee.net.RedbookTaskClient.Link.ONLINE -> R.string.link_state_online
+                net.kuafuai.andee.net.RedbookTaskClient.Link.CONNECTING -> R.string.link_state_connecting
+                net.kuafuai.andee.net.RedbookTaskClient.Link.RETRYING -> R.string.link_state_retrying
+                net.kuafuai.andee.net.RedbookTaskClient.Link.OFFLINE -> R.string.link_state_offline
+                net.kuafuai.andee.net.RedbookTaskClient.Link.OFF -> R.string.link_state_off
+            },
+        )
+        val action = AppLocale.str(
+            context,
+            when (s) {
+                net.kuafuai.andee.net.RedbookTaskClient.Link.ONLINE -> R.string.link_action_detail
+                net.kuafuai.andee.net.RedbookTaskClient.Link.OFF -> R.string.link_action_setup
+                else -> R.string.link_action_reconnect
+            },
+        )
+        icon.contentDescription = AppLocale.str(context, R.string.link_desc, state, action)
+        val busy = s == net.kuafuai.andee.net.RedbookTaskClient.Link.CONNECTING ||
+            s == net.kuafuai.andee.net.RedbookTaskClient.Link.RETRYING
+        if (busy && icon.tag != "pulse") {
+            icon.tag = "pulse"
+            pulse(icon)
+        } else if (!busy) {
+            icon.tag = null
+            icon.animate().cancel()
+            icon.alpha = 1f
+        }
+    }
+
+    /** 服务器连接 on the bar, first key: the link's state, and the way to reconnect. */
+    private fun linkKey(): View {
+        val key = barButton(R.drawable.ic_link, Glass.MUTED, "服务器连接") { listeners.onLinkClick() }
+        linkIcon = key as ImageView
+        paintLinkKey()
+        // A state reported before the bar existed started its pulse on a detached
+        // view, where the loop stops; pick it up when the key actually shows.
+        key.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (linkNow == net.kuafuai.andee.net.RedbookTaskClient.Link.CONNECTING ||
+                    linkNow == net.kuafuai.andee.net.RedbookTaskClient.Link.RETRYING
+                ) {
+                    v.tag = null
+                    paintLinkKey()
+                }
+            }
+            override fun onViewDetachedFromWindow(v: View) {}
+        })
+        return key
     }
 
     /** The scene chip's ✕, for the same reason — its colour is set at build too. */
@@ -1416,6 +1501,8 @@ class FloatingWindowUi(
         // being noticed.
         topBarView?.background = Glass.well(context, topBarRadius)
         for (v in barIcons) v.setColorFilter(ink)
+        // The link key's tint is its state, not the photo ink — put it back.
+        paintLinkKey()
         // The tips sit on the photograph itself.
         tipsText?.setTextColor(ink)
         inputPill?.background = Glass.well(context, dp(24))
@@ -3436,13 +3523,10 @@ class FloatingWindowUi(
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        keys.addView(
-            barButton(R.drawable.ic_artifacts, Glass.PHOTO_INK, "产物") { listeners.onArtifactsClick() }
-        )
-        // 产物 · 小本本 · 情景 · 朋友 · 自检 · 设置 — the Mac's sidebar has the same doors in the same order.
+        // 链接状态 · 在办 · 自检 · 设置 · 退出 · 收起。产物/小本本/情景 的入口已按需求移除
+        // （RED-34）；功能本身保留，模型工具与时间线路径不受影响。
+        keys.addView(linkKey())
         keys.addView(tasksKey())
-        keys.addView(notebookKey())
-        keys.addView(barButton(R.drawable.ic_scene, Glass.PHOTO_INK, "情景") { listeners.onScenesClick() })
         // 朋友 moved into Settings (⚙) to make room for the quit key — see SettingsUi and issue #44.
         // ✓ and not ■: the stop button used to sit here, and stop is the one
         // action in this bar the ball can already perform — see onStopClick.
